@@ -168,7 +168,8 @@
   white-space: nowrap;
 }
 
-.vm-shell button.vm-connect-btn {
+.vm-shell .vm-connect-btn {
+  position: relative;
   margin-left: auto;
   flex: 0 1 auto;
   min-width: 0;
@@ -189,13 +190,13 @@
   box-shadow: none;
 }
 
-.vm-shell button.vm-connect-btn:hover:not(:disabled) {
+.vm-shell .vm-connect-btn:hover:not(:disabled) {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
   border-color: var(--vm-border-accent);
 }
 
-.vm-shell button.vm-connect-btn.is-connected {
+.vm-shell .vm-connect-btn.is-connected {
   background: var(--vm-tint);
   border-color: var(--vm-border-accent);
   color: var(--vm-accent-strong);
@@ -209,7 +210,7 @@
   background: var(--text-faint);
 }
 
-.vm-shell button.vm-connect-btn.is-connected .vm-dot {
+.vm-shell .vm-connect-btn.is-connected .vm-dot {
   background: var(--vm-accent);
   box-shadow: 0 0 0 2px var(--vm-tint-soft);
 }
@@ -780,6 +781,7 @@
 }
 
 .vm-shell .vm-review-actions {
+  flex-wrap: wrap;
   margin-top: 10px;
   justify-content: flex-end;
   gap: 8px;
@@ -1045,13 +1047,19 @@
 .vm-shell .vm-row button.mod-cta.vm-send.is-running,
 .vm-shell .vm-row button.mod-cta.vm-send.is-running:hover:not(:disabled),
 .theme-dark .vm-shell .vm-row button.mod-cta.vm-send.is-running,
-.theme-dark .vm-shell .vm-row button.mod-cta.vm-send.is-running:hover:not(:disabled) {
+.theme-dark
+  .vm-shell
+  .vm-row
+  button.mod-cta.vm-send.is-running:hover:not(:disabled) {
   background: var(--vm-danger);
   color: var(--vm-danger-fg);
 }
 
 .vm-shell .vm-row button.mod-cta.vm-send.is-running:hover:not(:disabled),
-.theme-dark .vm-shell .vm-row button.mod-cta.vm-send.is-running:hover:not(:disabled) {
+.theme-dark
+  .vm-shell
+  .vm-row
+  button.mod-cta.vm-send.is-running:hover:not(:disabled) {
   background: var(--vm-danger-hover);
   color: var(--vm-danger-fg);
 }
@@ -1079,7 +1087,9 @@
   font-size: 15px;
   font-weight: 500;
 }
-.vm-connect .vm-provider-panel [hidden] {display:none !important;}
+.vm-connect .vm-provider-panel [hidden] {
+  display: none !important;
+}
 
 .vm-connect .vm-field {
   display: block;
@@ -1103,7 +1113,8 @@
   gap: 8px;
 }
 
-.vm-connect .vm-field input {
+.vm-connect .vm-field input:not([type="checkbox"]),
+.vm-connect textarea.vm-models {
   display: block;
   width: 100%;
   margin: 6px 0 0;
@@ -1178,12 +1189,38 @@
   background: var(--vm-tint-strong);
 }
 
+.vm-connect .vm-picker[hidden] {
+  display: none;
+}
+
 .vm-connect .vm-picker {
   margin-top: 8px;
 }
-
-.vm-connect .vm-picker[hidden] {
-  display: none;
+.vm-connect .vm-picker:not(.vm-select-wrap) {
+  max-height: min(32vh, 280px);
+  overflow-y: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--vm-radius-sm);
+}
+.vm-connect .vm-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 6px 10px;
+  font-weight: 400;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.vm-connect .vm-choice input {
+  flex: none;
+}
+.vm-connect .vm-choice:has(:checked) {
+  background: var(--vm-tint);
+}
+.vm-connect textarea.vm-models {
+  resize: vertical;
+  line-height: 1.45;
 }
 
 .vm-connect .vm-select-wrap {
@@ -1268,86 +1305,16 @@
   margin-bottom: 14px;
 }
 
-.vm-settings .vm-settings-head {
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.vm-settings .vm-settings-title-wrap h3 {
-  margin: 0 0 4px;
-  font-size: 17px;
-  color: var(--text-normal);
-}
-
-.vm-settings .vm-settings-status {
-  flex: none;
-  padding: 3px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.vm-settings .vm-settings-status.is-connected {
-  background: var(--vm-tint);
-  border-color: var(--vm-border-accent);
-  color: var(--vm-accent-strong);
-}
-
-.vm-settings .vm-settings-meta {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border-radius: var(--vm-radius-sm);
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.vm-settings .vm-settings-meta-row {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  font-size: 12.5px;
-}
-
-.vm-settings .vm-settings-meta-label {
-  flex: none;
-  width: 60px;
-  color: var(--text-muted);
-}
-
-.vm-settings .vm-settings-meta-value {
-  overflow-wrap: anywhere;
-  color: var(--text-normal);
-}
-
-.vm-settings .vm-settings-actions {
-  margin-top: 14px;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.vm-settings button.vm-btn-danger-ghost {
-  width: auto;
+.vm-settings button.vm-provider,
+.vm-connect button.vm-provider-action {
+  display: block;
+  width: 100%;
+  min-height: 42px;
   height: auto;
-  min-height: 32px;
-  padding: 5px 12px;
-  border-radius: var(--vm-radius-sm);
-  border: 1px solid var(--vm-danger-border);
-  background: transparent;
-  color: var(--vm-danger);
-  font-size: 13px;
-  box-shadow: none;
-  cursor: pointer;
-}
-
-.vm-settings button.vm-btn-danger-ghost:hover {
-  background: var(--vm-danger-tint);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin: 10px 0;
 }
 
 .vm-settings .vm-settings-notes {
@@ -1424,7 +1391,7 @@ body:not(.is-mobile) .vm-shell .vm-foot {
 }
 
 .is-mobile .vm-connect .vm-field input,
-.is-mobile .vm-connect .vm-picker select {
+.is-mobile .vm-connect textarea.vm-models {
   font-size: 16px;
 }
 
@@ -1444,4 +1411,34 @@ body:not(.is-mobile) .vm-shell .vm-foot {
   .vm-shell .vm-pulse {
     animation: none;
   }
+}
+
+.vm-shell .vm-connect-btn .vm-switch {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.vm-shell .vm-switch[hidden] {
+  display: none;
+}
+.vm-shell .vm-connect-btn:focus-within {
+  outline: 2px solid var(--vm-accent);
+}
+.vm-shell .vm-switch-icon {
+  display: flex;
+}
+.vm-shell .vm-switch-icon svg {
+  width: 12px;
+  height: 12px;
+}
+.is-mobile .vm-shell.vm-typing .vm-foot {
+  margin-bottom: var(--vm-overlap, 0px);
+  padding-bottom: 8px;
+}
+.is-mobile .vm-shell.vm-typing textarea.vm-input {
+  max-height: min(120px, 16vh);
 }

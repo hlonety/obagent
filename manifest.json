@@ -1,7 +1,7 @@
 {
   "id": "vaultmind-assistant",
   "name": "VaultMind 智库助手",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "minAppVersion": "1.11.4",
   "description": "用中文描述需求，分步调整笔记库设置、查找和整理笔记。支持预览、审批与撤销。",
   "author": "hlonety",

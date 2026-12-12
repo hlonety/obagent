@@ -13,12 +13,15 @@ const {
   connection,
   saveConnection,
   ask,
-  configKey,
+  providers,
+  selectModel,
+  removeProvider,
+  setReadAccess,
   listModels,
 } = require("./model");
 const { createRunner, runAgent, pages } = require("./agent");
 const { renderStyle } = require("./appearance");
-const { providers, providerFor, custom } = require("./providers");
+const { providers: presetsAPI, providerFor, custom } = require("./providers");
 const chatgpt = require("./chatgpt");
 
 function askConnected(app, config, messages, signal) {
@@ -33,6 +36,8 @@ function openBrowser(url) {
   const load = window.require;
   return load("electron").shell.openExternal(url);
 }
+
+const { followKeyboard } = require("./keyboard");
 
 const VIEW = "vaultmind-assistant-chat";
 const MODES = [
@@ -142,8 +147,7 @@ function reviewMeta(change) {
 function splitDiffLeft(left) {
   for (const sep of [" · ", "　"]) {
     const idx = left.lastIndexOf(sep);
-    if (idx > 0)
-      return [left.slice(0, idx), left.slice(idx + sep.length)];
+    if (idx > 0) return [left.slice(0, idx), left.slice(idx + sep.length)];
   }
   return [null, left];
 }
@@ -178,22 +182,50 @@ function renderPreview(container, text) {
   }
 }
 
-class Connect extends Modal {
-  constructor(plugin, changed = () => {}) {
+function providerList(root, plugin, refresh) {
+  for (const entry of providers(plugin.app)) {
+    button(
+      root,
+      entry.name,
+      () => new Connect(plugin, entry, refresh).open(),
+      "vm-provider",
+    );
+  }
+  button(
+    root,
+    "添加供应商",
+    () => new Connect(plugin, null, refresh).open(),
+    "mod-cta",
+  );
+}
+
+class Providers extends Modal {
+  constructor(plugin) {
     super(plugin.app);
     this.plugin = plugin;
-    this.changed = () => {
-      plugin.refresh();
-      changed();
-    };
+  }
+  onOpen() {
+    this.titleEl.textContent = "模型供应商";
+    this.contentEl.classList.add("vm-settings");
+    this.contentEl.replaceChildren();
+    providerList(this.contentEl, this.plugin, () => this.onOpen());
+  }
+}
+
+class Connect extends Modal {
+  constructor(plugin, current = null, refresh = () => {}) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.current = current;
+    this.refresh = refresh;
   }
   onOpen() {
     this.plugin.connectionModal?.close();
     this.plugin.connectionModal = this;
-    this.titleEl.textContent = "连接你的模型";
+    this.titleEl.textContent = this.current ? "编辑供应商" : "添加供应商";
     const root = this.contentEl;
     root.classList.add("vm-connect");
-    const current = connection(this.app);
+    const current = this.current;
     const desktop = Platform.isDesktop && typeof window.require === "function";
     const saved =
       current?.kind === "chatgpt" ? "chatgpt" : providerFor(current?.url)?.name;
@@ -220,8 +252,9 @@ class Connect extends Modal {
     );
     gpt.value = "chatgpt";
     gpt.disabled = !desktop;
-    for (const p of providers) el(select, "option", "", p.name).value = p.name;
+    for (const p of presetsAPI) el(select, "option", "", p.name).value = p.name;
     select.value = saved || "";
+    select.disabled = !!current;
     setIcon(el(wrap, "span", "vm-mode-chevron"), "chevron-down");
     const panel = el(root, "div", "vm-provider-panel");
     const show = () => {
@@ -251,21 +284,19 @@ class Connect extends Modal {
           );
         return;
       }
-      const provider = providers.find((p) => p.name === selected);
-      const latest = connection(this.app);
-      this.showAPI(
-        panel,
-        provider,
-        latest?.kind !== "chatgpt" && providerFor(latest?.url) === provider
-          ? latest
-          : null,
-        this.controller.signal,
-      );
+      const provider = presetsAPI.find((p) => p.name === selected);
+      this.showAPI(panel, provider, current, this.controller.signal, select);
     };
     select.onchange = show;
     show();
   }
-  showAPI(root, provider, current, signal) {
+  showAPI(root, provider, current, signal, select) {
+    const name = field(
+      root,
+      "供应商名称",
+      current?.name || (provider === custom ? "" : provider.name),
+      "留空使用服务域名",
+    );
     const url = field(
       root,
       "服务地址",
@@ -324,79 +355,101 @@ class Connect extends Modal {
         fetchButton.disabled = true;
         setInfo("正在向上方地址请求模型列表…", "loading");
         const target = url.value;
-        const attempt = ++revision;
         try {
-          const ids = await listModels(this.app, target, key.value, requestUrl);
-          if (url.value !== target || signal.aborted || attempt !== revision)
-            return;
+          const token = key.value;
+          const ids = await listModels(
+            this.app,
+            target,
+            token,
+            requestUrl,
+            current,
+          );
+          if (token !== key.value) return;
+          if (url.value !== target || signal.aborted) return;
           picker.replaceChildren();
-          const pickerWrap = el(picker, "div", "vm-select-wrap");
-          const list = el(pickerWrap, "select", "");
-          list.setAttribute("aria-label", "可用模型");
-          el(
-            list,
-            "option",
-            "",
-            "从列表选择聊天模型（共 " + ids.length + " 项）",
-          ).value = "";
-          for (const id of ids) el(list, "option", "", id).value = id;
-          if (model.value && ids.includes(model.value))
-            list.value = model.value;
-          list.onchange = () => {
-            if (list.value) model.value = list.value;
-          };
-          setIcon(el(pickerWrap, "span", "vm-mode-chevron"), "chevron-down");
+          const selected = new Set(modelIds());
+          for (const id of ids) {
+            const label = el(picker, "label", "vm-choice");
+            const check = el(label, "input");
+            check.type = "checkbox";
+            check.value = id;
+            check.checked = selected.has(id);
+            el(label, "span", "", id);
+            check.onchange = () => {
+              const next = new Set(modelIds());
+              if (check.checked) next.add(id);
+              else next.delete(id);
+              model.value = [...next].join("\n");
+            };
+          }
           picker.hidden = false;
           setButtonVisual(fetchButton, "refresh-cw", "刷新列表");
           setInfo("请选择支持聊天和 JSON 输出的模型。", "ok");
         } catch (e) {
-          if (!signal.aborted && attempt === revision)
-            setInfo(e.message, "err");
+          setInfo(e.message, "err");
         } finally {
-          if (attempt === revision) fetchButton.disabled = false;
+          fetchButton.disabled = false;
         }
       },
       "vm-fetch-btn",
     );
     setButtonVisual(fetchButton, "refresh-cw", "获取可用模型");
-    const model = el(modelBlock, "input", "");
+    const model = el(modelBlock, "textarea", "vm-models");
     model.id = modelId;
-    model.type = "text";
-    model.value = current?.model || provider.model;
-    model.placeholder = "从服务商复制或从列表选择";
+    model.rows = 3;
+    model.value = current?.models.join("\n") || provider.model;
+    model.placeholder = "每行一个模型 ID，或获取列表后多选";
+    const modelIds = () =>
+      model.value
+        .split("\n")
+        .map((m) => m.trim())
+        .filter(Boolean);
+    model.oninput = () => {
+      const selected = new Set(modelIds());
+      for (const box of picker.querySelectorAll("input"))
+        box.checked = selected.has(box.value);
+    };
     model.autocomplete = "off";
     model.spellcheck = false;
     model.autocapitalize = "none";
     modelBlock.insertBefore(model, picker);
-    let revision = 0;
-    const resetList = () => {
-      revision++;
-      fetchButton.disabled = false;
+    url.oninput = key.oninput = (event) => {
+      if (event.target === url) {
+        key.value = "";
+        key.placeholder = "请填写当前地址的密钥";
+      }
+      setInfo("");
       picker.replaceChildren();
       picker.hidden = true;
       setButtonVisual(fetchButton, "refresh-cw", "获取可用模型");
-      setInfo("");
-    };
-    key.oninput = resetList;
-    url.oninput = () => {
-      key.value = "";
-      key.placeholder = "请填写当前地址的密钥";
-      resetList();
     };
     el(
       root,
       "p",
       "vm-sub vm-connect-note",
-      "测试只发送一条问候。正式对话会发送当前笔记路径、近期对话和工具结果（含查询的设置），可能产生费用。只连接你信任的服务。",
+      "测试仅向该供应商上次选用的模型（或首个模型）发送一条问候。正式对话会发送当前笔记路径、近期对话和工具结果（含查询的设置），可能产生费用。只连接你信任的服务。",
     );
     const info = el(root, "div", "vm-info");
     info.setAttribute("role", "status");
     info.hidden = true;
     const row = el(root, "div", "vm-row vm-modal-actions");
     const save = () => {
+      if (this.plugin.busy) throw Error("请先完成正在进行的任务。");
       if (signal.aborted) throw Error("当前连接已切换。");
-      const c = saveConnection(this.app, url.value, model.value, key.value);
-      this.changed();
+      const c = saveConnection(
+        this.app,
+        url.value,
+        modelIds(),
+        key.value,
+        name.value,
+        current?.id,
+      );
+      current = c;
+      select.disabled = true;
+      name.value = c.name;
+      this.titleEl.textContent = "编辑供应商";
+      this.refresh();
+      this.plugin.refresh();
       return c;
     };
     button(
@@ -436,7 +489,7 @@ class Connect extends Modal {
           );
           if (result.tool !== "finish" || !result.message)
             throw Error("模型未按指定格式回复。");
-          setInfo("连接成功，可以开始对话。", "ok");
+          setInfo(config.model + " 连接成功，可以开始对话。", "ok");
         } catch (e) {
           setInfo(e.message, "err");
         } finally {
@@ -445,6 +498,44 @@ class Connect extends Modal {
       },
       "mod-cta",
     );
+    if (current?.allowReads) {
+      const revoke = button(
+        root,
+        "撤销总是同意读取",
+        () => {
+          setReadAccess(this.app, current, false);
+          revoke.remove();
+          this.refresh();
+          setInfo("下次读取时将重新询问。", "ok");
+        },
+        "vm-provider-action",
+      );
+    }
+    if (current) {
+      const remove = button(
+        root,
+        "移除供应商",
+        () => {
+          if (this.plugin.busy)
+            return setInfo("请先完成正在进行的任务。", "err");
+          if (!remove.dataset.confirm) {
+            remove.dataset.confirm = "yes";
+            remove.textContent = "确认移除 " + current.name;
+            return;
+          }
+          removeProvider(this.app, current.id);
+          this.plugin.refresh();
+          this.refresh();
+          this.close();
+          new Notice("已移除。可在 Obsidian 密钥管理中移除 " + current.id);
+        },
+        "vm-provider-action",
+      );
+    }
+  }
+  changed() {
+    this.plugin.refresh();
+    this.refresh();
   }
   showChatGPT(root, current, signal) {
     el(
@@ -465,17 +556,32 @@ class Connect extends Modal {
       info.dataset.state = state;
       info.hidden = !msg;
     };
-    const choices = el(root, "div", "vm-picker vm-select-wrap");
-    const models = el(choices, "select", "");
+    const choices = el(root, "div", "vm-picker");
+    const models = el(choices, "div", "");
     models.setAttribute("aria-label", "ChatGPT 可用模型");
-    setIcon(el(choices, "span", "vm-mode-chevron"), "chevron-down");
+    const selected = () =>
+      Array.from(models.querySelectorAll("input:checked"), (box) => box.value);
+    const revoke = button(
+      root,
+      "撤销总是同意读取",
+      () => {
+        const entry = providers(this.app).find((p) => p.id === user.value);
+        if (entry) setReadAccess(this.app, entry, false);
+        revoke.hidden = true;
+        this.refresh();
+        tell("下次读取时将重新询问。", "ok");
+      },
+      "vm-provider-action",
+    );
+    revoke.hidden = true;
     const actions = el(root, "div", "vm-row vm-modal-actions");
     const use = button(
       actions,
-      "使用此模型",
+      "保存所选模型",
       () => {
         try {
-          chatgpt.selectAccount(this.app, user.value, models.value);
+          if (this.plugin.busy) throw Error("请先完成正在进行的任务。");
+          chatgpt.selectAccount(this.app, user.value, selected());
           this.changed();
           this.close();
         } catch (e) {
@@ -492,7 +598,7 @@ class Connect extends Modal {
         if (!signal.aborted) tell(e.message, "err");
       } finally {
         user.disabled = login.disabled = logout.disabled = false;
-        use.disabled = !models.value;
+        use.disabled = !selected().length;
       }
     };
     const refreshUsers = (id) => {
@@ -507,6 +613,9 @@ class Connect extends Modal {
         ).value = a.id;
       user.value = id || "";
       if (user.selectedIndex < 0) user.selectedIndex = 0;
+      revoke.hidden = !providers(this.app).some(
+        (p) => p.id === user.value && p.allowReads,
+      );
       choices.hidden = true;
       models.replaceChildren();
       actions.hidden = true;
@@ -522,10 +631,20 @@ class Connect extends Modal {
       tell("正在获取你可用的 ChatGPT 模型…");
       const items = await chatgpt.catalog(this.app, id, requestUrl, signal);
       if (signal.aborted) return;
-      for (const item of items)
-        el(models, "option", "", item.name).value = item.id;
-      if (current?.id === id && items.some((m) => m.id === current.model))
-        models.value = current.model;
+      const saved = providers(this.app).find((p) => p.id === id);
+      for (const item of items) {
+        const label = el(models, "label", "vm-choice");
+        const box = el(label, "input");
+        box.type = "checkbox";
+        box.value = item.id;
+        box.checked = saved
+          ? saved.models.includes(item.id)
+          : item === items[0];
+        box.onchange = () => {
+          use.disabled = !selected().length;
+        };
+        el(label, "span", "", item.name);
+      }
       choices.hidden = false;
       actions.hidden = false;
       tell("已授权，请选择模型。", "ok");
@@ -561,6 +680,7 @@ class Connect extends Modal {
       "退出所选账户",
       () =>
         work(async () => {
+          if (this.plugin.busy) throw Error("请先完成正在进行的任务。");
           const id = user.value;
           try {
             await chatgpt.signOut(this.app, id, requestUrl);
@@ -598,71 +718,9 @@ class Settings extends PluginSettingTab {
     const root = this.containerEl;
     root.replaceChildren();
     root.classList.add("vm-settings");
-    const c = connection(this.app);
-
     const card = el(root, "div", "vm-settings-card");
-    const head = el(card, "div", "vm-row vm-settings-head");
-    const titleWrap = el(head, "div", "vm-settings-title-wrap");
-    el(titleWrap, "h3", "", "VaultMind 智库助手");
-    el(
-      titleWrap,
-      "p",
-      "vm-sub",
-      c
-        ? "模型连接已就绪，可通过对话整理笔记与设置。"
-        : "未连接外部模型，可在侧边栏先体验 4 项本地快捷方案。",
-    );
-    el(
-      head,
-      "span",
-      c ? "vm-settings-status is-connected" : "vm-settings-status",
-      c ? "已连接" : "未连接",
-    );
-
-    if (c) {
-      const meta = el(card, "div", "vm-settings-meta");
-      const providerRow=el(meta,"div","vm-settings-meta-row");
-      el(providerRow,"span","vm-settings-meta-label","供应商");
-      let name=providerFor(c.url)?.name;
-      if(c.kind==="chatgpt"){
-        name="ChatGPT 订阅";
-        try{ name+=" · "+(chatgpt.accounts(this.app).find(a=>a.id===c.id)?.label||"请重新登录"); }catch{}
-      }
-      el(providerRow,"span","vm-settings-meta-value",name);
-      const mRow = el(meta, "div", "vm-settings-meta-row");
-      el(mRow, "span", "vm-settings-meta-label", "当前模型");
-      el(mRow, "code", "vm-settings-meta-value", c.model);
-      const uRow = el(meta, "div", "vm-settings-meta-row");
-      el(uRow, "span", "vm-settings-meta-label", "服务地址");
-      el(uRow, "code", "vm-settings-meta-value", c.url);
-    }
-
-    const actions = el(card, "div", "vm-row vm-settings-actions");
-    button(
-      actions,
-      c ? "修改模型连接" : "配置模型连接",
-      () => new Connect(this.plugin,()=>this.display()).open(),
-      "mod-cta",
-    );
-    if (c) {
-      button(
-        actions,
-        "断开连接",
-        async () => {
-          if(c.kind==="chatgpt"){
-            try{await chatgpt.signOut(this.app,c.id,requestUrl);new Notice("ChatGPT 已退出");}
-            catch(e){fail(e.message);}
-            finally{this.plugin.refresh();this.display();}
-            return;
-          }
-          this.app.saveLocalStorage(configKey, null);
-          this.plugin.refresh();
-          this.display();
-          new Notice("已断开。可在 Obsidian 密钥管理中移除 " + c.id);
-        },
-        "vm-btn-danger-ghost",
-      );
-    }
+    el(card, "h3", "", "模型供应商");
+    providerList(card, this.plugin, () => this.display());
 
     const notes = el(root, "div", "vm-settings-notes");
     const backupNote = el(notes, "div", "vm-settings-note");
@@ -672,7 +730,12 @@ class Settings extends PluginSettingTab {
     const backupText = el(backupBody, "p", "vm-sub");
     backupText.append(
       "笔记修改前的明文备份位于 ",
-      el(backupText, "code", "", this.app.vault.configDir + "/vaultmind-backups/"),
+      el(
+        backupText,
+        "code",
+        "",
+        this.app.vault.configDir + "/vaultmind-backups/",
+      ),
       "，请保护好配置目录。最近 30 步可在本次运行中逐步撤销，重载后不保留撤销列表。",
     );
 
@@ -684,7 +747,7 @@ class Settings extends PluginSettingTab {
       guardBody,
       "p",
       "vm-sub",
-      "权限只影响当前笔记的追加和精确替换。设置、全文重写、目录、其他笔记及向模型发送笔记资料始终单独确认。",
+      "权限只影响当前笔记的追加和精确替换。设置、全文重写、目录及其他笔记的改动始终单独确认。可点供应商名称撤销读取授权。",
     );
   }
   constructor(plugin) {
@@ -727,15 +790,30 @@ class Assistant extends ItemView {
     setIcon(el(brandWrap, "span", "vm-brand-icon"), "sparkles");
     el(brandWrap, "strong", "vm-brand", "VaultMind");
 
-    this.connect = button(
-      bar,
+    this.connect = el(bar, "div", "vm-connect-btn");
+    el(this.connect, "span", "vm-dot");
+    this.connectLabel = el(this.connect, "span", "vm-connect-label");
+    setIcon(el(this.connect, "span", "vm-switch-icon"), "chevron-down");
+    this.switcher = el(this.connect, "select", "vm-switch");
+    this.switcher.setAttribute("aria-label", "切换模型或管理供应商");
+    this.addConnection = button(
+      this.connect,
       "连接模型",
       () => new Connect(this.plugin).open(),
-      "vm-connect-btn",
+      "vm-switch",
     );
-    this.connect.replaceChildren();
-    el(this.connect, "span", "vm-dot");
-    this.connectLabel = el(this.connect, "span", "vm-connect-label", "连接模型");
+    this.switcher.onchange = () => {
+      const value = this.switcher.value;
+      this.switcher.selectedIndex = 0;
+      if (this.plugin.busy) return;
+      if (value === "manage") new Providers(this.plugin).open();
+      else if (value === "add") new Connect(this.plugin).open();
+      else {
+        const [id, model] = JSON.parse(value);
+        selectModel(this.app, id, model);
+      }
+      this.plugin.refresh();
+    };
 
     const headerActions = el(bar, "div", "vm-row vm-header-actions");
     this.undo = button(
@@ -819,8 +897,11 @@ class Assistant extends ItemView {
       }),
     );
     this.welcome();
+    if (root.ownerDocument.body.classList.contains("is-mobile"))
+      this.stopKeyboard = followKeyboard(root, this.log);
   }
   onClose() {
+    this.stopKeyboard?.();
     this.controller?.abort();
     this.contentEl.replaceChildren();
     return Promise.resolve();
@@ -833,12 +914,7 @@ class Assistant extends ItemView {
     const hero = el(home, "div", "vm-hero");
     el(hero, "div", "vm-kicker", "本地快捷方案");
     el(hero, "h2", "", "先从哪一步开始？");
-    el(
-      hero,
-      "p",
-      "vm-sub",
-      "下面四项无需连接模型，点开预览确认后才会改动。",
-    );
+    el(hero, "p", "vm-sub", "下面四项无需连接模型，点开预览确认后才会改动。");
     const group = el(home, "div", "vm-preset-group");
     for (const [icon, title, note, actions] of presets) {
       const b = button(
@@ -876,7 +952,27 @@ class Assistant extends ItemView {
     const config = connection(this.app);
     this.connectLabel.textContent = config?.model || "连接模型";
     this.connect.classList.toggle("is-connected", Boolean(config));
-    this.connect.title = config ? "模型连接 · " + config.model : "连接模型";
+    this.connect.title = config
+      ? config.name + " · " + config.model
+      : "连接模型";
+    const list = this.switcher;
+    list.hidden = !config;
+    this.addConnection.hidden = Boolean(config);
+    this.addConnection.disabled = list.disabled = this.plugin.busy;
+    list.replaceChildren();
+
+    for (const entry of providers(this.app)) {
+      const group = el(list, "optgroup");
+      group.label = entry.name;
+      for (const model of entry.models) {
+        const option = el(group, "option", "", model);
+        option.value = JSON.stringify([entry.id, model]);
+        option.selected = entry.id === config.id && model === config.model;
+      }
+    }
+    if (config) el(list, "option", "", "管理供应商").value = "manage";
+    el(list, "option", "", "添加供应商").value = "add";
+
     this.hint.textContent = hints[this.mode.value];
 
     const activePath = this.controller
@@ -891,10 +987,7 @@ class Assistant extends ItemView {
     this.undoBadge.textContent = stackCount > 99 ? "99+" : String(stackCount);
     this.undoBadge.hidden = stackCount === 0;
 
-    this.mode.disabled =
-      this.reset.disabled =
-      this.connect.disabled =
-        !!this.controller;
+    this.mode.disabled = this.reset.disabled = !!this.controller;
 
     const running = Boolean(this.controller);
     this.send.classList.toggle("is-running", running);
@@ -968,7 +1061,7 @@ class Assistant extends ItemView {
     this.log.scrollTop = this.log.scrollHeight;
     return block;
   }
-  confirm(change, signal) {
+  confirm(change, signal, config) {
     if (signal.aborted) throw Error("已停止。");
     return new Promise((resolve, reject) => {
       const meta = reviewMeta(change);
@@ -987,6 +1080,16 @@ class Assistant extends ItemView {
       const preview = el(card, "div", "vm-preview");
       renderPreview(preview, change.preview);
 
+      const read = change.risk === "read" && config;
+      if (read)
+        el(
+          card,
+          "p",
+          "vm-sub",
+          "总是同意后，" +
+            config.name +
+            " 的所有模型均可读取本库笔记正文、属性和搜索结果。可在供应商设置中撤销。",
+        );
       const row = el(card, "div", "vm-row vm-review-actions");
       const end = (ok) => {
         signal.removeEventListener("abort", cancel);
@@ -1008,13 +1111,28 @@ class Assistant extends ItemView {
       };
       const cancel = () => end(false);
       button(row, "取消", cancel, "vm-btn-secondary");
+      if (read)
+        button(
+          row,
+          "总是同意",
+          () => {
+            try {
+              setReadAccess(this.app, config, true);
+              end(true);
+              stateSlot.textContent = "已总是同意";
+            } catch (e) {
+              fail(e.message);
+            }
+          },
+          "vm-btn-secondary",
+        );
       const approve = button(
         row,
         "批准",
         () => end(true),
         "mod-cta vm-btn-approve",
       );
-      setButtonVisual(approve, "check", "批准");
+      setButtonVisual(approve, read ? "" : "check", read ? "仅本次" : "批准");
       signal.addEventListener("abort", cancel, { once: true });
       this.log.scrollTop = this.log.scrollHeight;
     });
@@ -1081,6 +1199,7 @@ class Assistant extends ItemView {
       if (status._textEl) status._textEl.textContent = msg;
       else status.textContent = msg;
     };
+    const config = local ? null : connection(this.app);
     const runner = createRunner({
       app: this.app,
       current,
@@ -1090,8 +1209,19 @@ class Assistant extends ItemView {
       undoStack: p.stack,
       report: (s) => this.line(s, "vm-step"),
       confirm: async (change) => {
+        if (
+          change.risk === "read" &&
+          config &&
+          providers(this.app).some(
+            (p) =>
+              p.id === config.id &&
+              p.url === config.url &&
+              p.allowReads === true,
+          )
+        )
+          return;
         setStatus("等待你的批准");
-        await this.confirm(change, signal);
+        await this.confirm(change, signal, config);
         setStatus("正在执行…");
       },
     });
@@ -1106,7 +1236,6 @@ class Assistant extends ItemView {
             );
         }
       } else {
-        const config = connection(this.app);
         const destination = JSON.stringify([
           config.id,
           config.url,
@@ -1152,7 +1281,7 @@ class Assistant extends ItemView {
 
 module.exports = class VaultMind extends Plugin {
   onload() {
-    this.register(()=>this.connectionModal?.close());
+    this.register(() => this.connectionModal?.close());
     this.stack = [];
     this.busy = false;
     this.style = document.head.appendChild(document.createElement("style"));
@@ -1183,7 +1312,7 @@ module.exports = class VaultMind extends Plugin {
     this.addCommand({
       id: "connect",
       name: "连接模型",
-      callback: () => new Connect(this).open(),
+      callback: () => new Providers(this).open(),
     });
     this.addSettingTab(new Settings(this));
   }

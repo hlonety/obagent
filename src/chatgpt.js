@@ -2,7 +2,12 @@
 
 const auth = require("./chatgpt-auth");
 const { listChatGPT, askChatGPT } = require("./chatgpt-api");
-const { configKey, connection, parseAnswer } = require("./model");
+const {
+  providers,
+  storeProviders,
+  removeProvider,
+  parseAnswer,
+} = require("./model");
 const hostKey = "vaultmind.chatgpt.host.v1";
 const endpoint = "https://api.openai.com/v1/responses";
 const hostPattern =
@@ -140,9 +145,7 @@ async function signOut(app, id, request) {
     r = db.get(id);
   if (!r) return;
   clearRecord(db, r);
-  const c = connection(app);
-  if (c?.kind === "chatgpt" && c.id === id)
-    app.saveLocalStorage(configKey, null);
+  removeProvider(app, id);
   if (r.refresh_token) await auth.revoke(r, request);
 }
 
@@ -184,16 +187,27 @@ function catalog(app, id, request, signal) {
     listChatGPT(token, request, signal),
   );
 }
-function selectAccount(app, id, model) {
+function selectAccount(app, id, selection) {
   const record = store(app).get(id);
-  if (!record?.plan_enabled || !model)
+  const models = [
+    ...new Set(Array.isArray(selection) ? selection : [selection]),
+  ].filter(Boolean);
+  if (!record?.plan_enabled || !models.length)
     throw Error("请登录并选择已授权的模型。");
-  app.saveLocalStorage(configKey, {
-    id,
-    kind: "chatgpt",
-    url: endpoint,
-    model,
-  });
+  const entries = providers(app);
+  const prev = entries.find((p) => p.kind === "chatgpt" && p.id === id);
+  storeProviders(app, [
+    {
+      id,
+      kind: "chatgpt",
+      url: endpoint,
+      models,
+      name: "ChatGPT 订阅 · " + id.slice(-6),
+      model: models.includes(prev?.model) ? prev.model : models[0],
+      allowReads: prev?.allowReads === true,
+    },
+    ...entries.filter((p) => p.id !== id),
+  ]);
 }
 async function respond(app, c, messages, signal, request) {
   if (c.url !== endpoint) throw Error("ChatGPT 地址无效，请重新授权。");

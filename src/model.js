@@ -1,5 +1,6 @@
 "use strict";
 
+const { providerFor, custom } = require("./providers");
 const configKey = "vaultmind.connection.v1";
 
 function endpoint(raw) {
@@ -25,11 +26,64 @@ function endpoint(raw) {
   return base.endsWith("/chat/completions") ? base : base + "/chat/completions";
 }
 
-function connection(app) {
+function providers(app) {
   const data = app.loadLocalStorage(configKey);
-  if (!data || typeof data.model !== "string" || typeof data.url !== "string")
-    return null;
-  return data;
+  if (Array.isArray(data?.providers)) return data.providers;
+  // Read the original single connection without moving its secret.
+  if (
+    !data?.id ||
+    typeof data.model !== "string" ||
+    typeof data.url !== "string"
+  )
+    return [];
+  const preset = providerFor(data.url);
+  const name =
+    data.kind === "chatgpt"
+      ? "ChatGPT 订阅 · " + data.id.slice(-6)
+      : preset && preset !== custom
+        ? preset.name
+        : new URL(data.url).host;
+  return [{ ...data, name, models: [data.model] }];
+}
+
+function connection(app) {
+  return providers(app)[0] || null;
+}
+
+function storeProviders(app, entries) {
+  // The first entry is active. Each provider remembers its last model.
+  app.saveLocalStorage(
+    configKey,
+    entries.length ? { providers: entries } : null,
+  );
+}
+
+function selectModel(app, id, model) {
+  const entries = providers(app);
+  const selected = entries.find((p) => p.id === id);
+  if (!selected?.models.includes(model))
+    throw Error("模型已移除，请重新选择。");
+  storeProviders(app, [
+    { ...selected, model },
+    ...entries.filter((p) => p.id !== id),
+  ]);
+}
+
+function removeProvider(app, id) {
+  storeProviders(
+    app,
+    providers(app).filter((p) => p.id !== id),
+  );
+}
+
+function setReadAccess(app, config, allow) {
+  const entries = providers(app);
+  const index = entries.findIndex(
+    (p) => p.id === config.id && p.url === config.url,
+  );
+  if (index < 0) throw Error("供应商已变更，请重新选择。");
+  entries[index] = { ...entries[index], allowReads: allow };
+  storeProviders(app, entries);
 }
 
 function credentials(app, config) {
@@ -46,17 +100,16 @@ function credentials(app, config) {
   return value.key;
 }
 
-function resolveKey(app, target, key) {
-  const prev = connection(app);
+function resolveKey(app, target, key, prev) {
   if (!key.trim() && prev?.url === target) key = credentials(app, prev);
   if (!key.trim() || /\s/.test(key.trim()))
     throw Error("请输入 API 密钥。切换服务地址时需要重新填写。");
   return key.trim();
 }
 
-async function listModels(app, url, key, request) {
+async function listModels(app, url, key, request, prev = connection(app)) {
   const target = endpoint(url);
-  const token = resolveKey(app, target, key);
+  const token = resolveKey(app, target, key, prev);
   let data;
   try {
     const response = await request({
@@ -84,12 +137,24 @@ async function listModels(app, url, key, request) {
   return ids;
 }
 
-function saveConnection(app, url, model, key) {
+function saveConnection(app, url, models, key, name = "", previousId = null) {
   const target = endpoint(url);
-  if (!model.trim() || model.length > 180)
-    throw Error("请填写服务商提供的模型 ID。");
-  const prev = connection(app);
-  key = resolveKey(app, target, key);
+  const entries = providers(app);
+  const prev = entries.find((p) => p.id === previousId);
+  if (previousId && !prev) throw Error("供应商已移除，请重新添加。");
+  const ids = [
+    ...new Set(
+      (Array.isArray(models) ? models : [models])
+        .map((m) => m.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!ids.length || ids.some((m) => m.length > 180))
+    throw Error("请至少选择或填写一个有效的模型 ID。");
+  name = name.trim() || new URL(target).host;
+  if (entries.some((p) => p.id !== previousId && p.name === name))
+    throw Error("供应商名称已存在，请使用其他名称。");
+  key = resolveKey(app, target, key, prev);
   if (!app.secretStorage?.setSecret)
     throw Error("请将 Obsidian 升级到支持密钥管理的版本。");
   const id =
@@ -99,13 +164,22 @@ function saveConnection(app, url, model, key) {
         Array.from(crypto.getRandomValues(new Uint8Array(12)), (x) =>
           x.toString(16).padStart(2, "0"),
         ).join("");
-  const config = { url: target, model: model.trim(), id };
+  const config = {
+    url: target,
+    name,
+    models: ids,
+    model: ids.includes(prev?.model) ? prev.model : ids[0],
+    id,
+    allowReads: prev?.id === id && prev.allowReads === true,
+  };
   app.secretStorage.setSecret(
     id,
     JSON.stringify({ url: target, key: key.trim() }),
   );
   credentials(app, config);
-  app.saveLocalStorage(configKey, config);
+  const updated = entries.map((p) => (p.id === previousId ? config : p));
+  if (!prev) updated.unshift(config);
+  storeProviders(app, updated);
   return config;
 }
 
@@ -198,10 +272,15 @@ async function ask(app, config, messages, signal, request) {
 }
 module.exports = {
   endpoint,
+  providers,
+  selectModel,
+  removeProvider,
+  setReadAccess,
   connection,
   saveConnection,
   ask,
   parseAnswer,
   configKey,
+  storeProviders,
   listModels,
 };

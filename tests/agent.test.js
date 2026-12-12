@@ -195,3 +195,99 @@ test("mobile-like bundle can load with only Obsidian imports", () => {
   });
   assert.equal(module.exports.name, "VaultMind");
 });
+
+test("legacy connection keeps its secret and model across provider switches", async () => {
+  const { app, local } = setup();
+  const {
+    configKey,
+    connection,
+    providers,
+    selectModel,
+    removeProvider,
+  } = require("../src/model");
+  const { id, url, model } = saveConnection(
+    app,
+    "https://demo.example",
+    "A",
+    "secret-one",
+  );
+  local.set(configKey, { id, url, model });
+  assert.deepEqual(connection(app).models, ["A"]);
+  assert.equal(connection(app).name, "demo.example");
+  const first = saveConnection(app, url, ["A", " B ", "B"], "", "First", id);
+  assert.deepEqual(first.models, ["A", "B"]);
+  assert.throws(() => saveConnection(app, url, ["A"], "", "Other"), /密钥/);
+  const second = saveConnection(app, url, ["A"], "secret-two", "Other");
+  assert.notEqual(second.id, id);
+  assert.equal(providers(app).length, 2);
+  assert.throws(() => selectModel(app, second.id, "B"));
+  selectModel(app, id, "B");
+  assert.equal(connection(app).model, "B");
+  for (const [entry, key] of [
+    [first, "secret-one"],
+    [second, "secret-two"],
+  ]) {
+    await listModels(
+      app,
+      url,
+      "",
+      async (r) => {
+        assert.equal(r.headers.Authorization, "Bearer " + key);
+        return { status: 200, json: { data: [{ id: "A" }] } };
+      },
+      entry,
+    );
+  }
+  assert.doesNotMatch(JSON.stringify([...local]), /secret-/);
+  removeProvider(app, id);
+  assert.equal(connection(app).id, second.id);
+  removeProvider(app, second.id);
+  assert.equal(connection(app), null);
+});
+
+test("read access follows only the approved provider and can be revoked", () => {
+  const { app } = setup();
+  const { connection, selectModel, setReadAccess } = require("../src/model");
+  const a = saveConnection(
+    app,
+    "https://demo.example",
+    ["A", "B"],
+    "one",
+    "First",
+  );
+  setReadAccess(app, a, true);
+  selectModel(app, a.id, "B");
+  assert.equal(connection(app).allowReads, true);
+  saveConnection(app, a.url, "B", "two", "Second");
+  assert.equal(connection(app).allowReads, false);
+  selectModel(app, a.id, "A");
+  setReadAccess(app, a, false);
+  assert.equal(connection(app).allowReads, false);
+  setReadAccess(app, a, true);
+  const changed = saveConnection(
+    app,
+    "https://other.example",
+    "A",
+    "three",
+    "First",
+    a.id,
+  );
+  assert.equal(changed.allowReads, false);
+  assert.throws(() => setReadAccess(app, a, true));
+});
+
+test("only note access prompts are marked as reusable reads", async () => {
+  const { options, requests, app } = setup();
+  app.vault.getMarkdownFiles = () => [];
+  const runner = createRunner(options);
+  await runner.step({ tool: "list_notes" });
+  await runner.step({ tool: "search_notes", query: "demo" });
+  await runner.step({
+    tool: "change_settings",
+    values: { showLineNumber: true },
+  });
+  assert.deepEqual(
+    requests.map((r) => r.risk === "read"),
+    [true, true, false],
+  );
+});

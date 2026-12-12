@@ -54,7 +54,7 @@ test("preset connections require just a key, preserve the exact destination, and
       };
     });
     assert.equal(
-      saveConnection(app, preset.url, "user-model", "").model,
+      saveConnection(app, preset.url, "user-model", "", cfg.name, cfg.id).model,
       "user-model",
     );
   }
@@ -118,7 +118,9 @@ test("ChatGPT records are encrypted, scoped to one host, refreshed and cleared e
     },
     signal,
   );
-  gpt.selectAccount(app, id, models[0].id);
+  const api = saveConnection(app, "https://demo.example", "demo", "fake");
+  gpt.selectAccount(app, id, [models[0].id, "model-b"]);
+  assert.deepEqual(connection(app).models, ["model-a", "model-b"]);
   const cfg = connection(app);
   assert.equal(cfg.kind, "chatgpt");
   assert.equal(cfg.model, "model-a");
@@ -133,7 +135,7 @@ test("ChatGPT records are encrypted, scoped to one host, refreshed and cleared e
     /地址/,
   );
   await assert.rejects(gpt.signOut(app, id), /offline/);
-  assert.equal(connection(app), null);
+  assert.equal(connection(app).id, api.id);
   assert.equal(gpt.accounts(app)[0].signedIn, false);
   await assert.rejects(
     gpt.catalog(app, id, () => assert.fail(), signal),

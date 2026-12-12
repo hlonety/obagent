@@ -67,6 +67,7 @@ function createRunner({
       const id = action.tool + "|" + scope;
       if (!readFiles.has(id)) {
         await confirm({
+          risk: "read",
           title: label,
           preview:
             scope +
