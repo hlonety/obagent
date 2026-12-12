@@ -1,0 +1,247 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { noteTool } = require("../src/notes");
+
+function fixture(content = "正文") {
+  const files = new Map(),
+    store = new Map();
+  function add(path, text) {
+    assert.ok(!files.has(path));
+    const file =
+      text === undefined
+        ? { path, children: [] }
+        : { path, text, extension: "md", stat: { size: text.length } };
+    files.set(path, file);
+    return file;
+  }
+  const current = add("当前.md", content);
+  let dirty;
+  const vault = {
+    configDir: "配置",
+    getAbstractFileByPath: (p) => files.get(p),
+    getMarkdownFiles: () =>
+      [...files.values()].filter((f) => f.extension === "md"),
+    read: async (f) => f.text,
+    cachedRead: async (f) => f.text,
+    process: async (f, transform) => {
+      f.text = transform(f.text);
+    },
+    create: async (p, text) => add(p, text),
+    createFolder: async (p) => add(p),
+    trash: async (f, system) => {
+      assert.equal(system, false);
+      files.delete(f.path);
+    },
+    adapter: {
+      exists: async (p) => store.has(p),
+      mkdir: async (p) => store.set(p, null),
+      write: async (p, data) => store.set(p, data),
+      read: async (p) => store.get(p),
+      list: async (p) => ({
+        files: [...files.keys()].filter((k) => k.startsWith(p + "/")),
+        folders: [],
+      }),
+    },
+  };
+  const app = {
+    vault,
+    workspace: {
+      getLeavesOfType: () => [
+        {
+          view: {
+            file: current,
+            getMode: () => "source",
+            editor: { getValue: () => dirty ?? current.text },
+          },
+        },
+      ],
+    },
+    fileManager: {
+      renameFile: async (f, p) => {
+        files.delete(f.path);
+        f.path = p;
+        files.set(p, f);
+      },
+    },
+  };
+  return {
+    app,
+    current,
+    add,
+    files,
+    store,
+    vault,
+    unsaved: (t) => {
+      dirty = t;
+    },
+    tool: (tool, args = {}) => noteTool(app, { tool, ...args }, current),
+  };
+}
+
+test("lists only accessible Markdown and paginates note reads", async () => {
+  const { tool, add } = fixture("a".repeat(8000) + "文本");
+  add("配置/权限.md", "文本");
+  add(".hidden/权限.md", "文本");
+  add("另一个.md", "内容");
+  assert.deepEqual(JSON.parse((await tool("list_notes")).result).paths, [
+    "当前.md",
+    "另一个.md",
+  ]);
+  assert.deepEqual(
+    JSON.parse((await tool("search_notes", { query: "文本" })).result).paths,
+    ["当前.md"],
+  );
+  assert.equal(JSON.parse((await tool("read_note")).result).next, 8000);
+  assert.equal(
+    JSON.parse((await tool("read_note", { offset: 8000 })).result).text,
+    "文本",
+  );
+  assert.equal(await tool("not_a_tool"), null);
+});
+
+test("denies traversal, reserved names, hidden/config paths and foreign current file handles", async () => {
+  const { tool, app, current } = fixture();
+  for (const path of [
+    "/绝对.md",
+    "C:/xx.md",
+    "x/../foo.md",
+    "..\\a.md",
+    "x/.private.md",
+    "配置/秘密.md",
+    "%2e%2e/test.md",
+    "NUL.md",
+    "data.json",
+    "a//b.md",
+    ".x.md",
+    "./a.md",
+  ]) {
+    await assert.rejects(tool("create_note", { path }), /路径/);
+  }
+  await assert.rejects(
+    noteTool(app, { tool: "read_note" }, { ...current }),
+    /变化/,
+  );
+});
+
+test("validates before write, snapshots, and verifies undo", async () => {
+  const original = "---\r\n讲义: 甲\r\n---\r\n原文";
+  const { tool, current, store } = fixture(original);
+  const plan = await tool("append_note", { content: "补充" });
+  assert.equal(plan.risk, "append");
+  assert.equal(current.text, original);
+  assert.equal(store.size, 0);
+  const { undo } = await plan.apply();
+  assert.equal(current.text, original + "\r\n补充");
+  assert.ok(
+    [...store.values()].some((v) => v && JSON.parse(v).content === original),
+  );
+  await undo();
+  assert.equal(current.text, original);
+});
+
+test("rejects executable text and oversized replacements before taking any action", async () => {
+  const { tool, store } = fixture("abc".repeat(3000));
+  await assert.rejects(
+    tool("create_note", { path: "新.md", content: "<% foo %>" }),
+    /脚本/,
+  );
+  await assert.rejects(
+    tool("append_note", { content: "```dataviewjs\nnoop()\n```" }),
+    /脚本/,
+  );
+  await assert.rejects(
+    tool("replace_text", { find: "a", replace: "b".repeat(1000), all: true }),
+    /过长/,
+  );
+  assert.equal(store.size, 0);
+});
+
+test("whole edits protect YAML and replacements are exact", async () => {
+  const { tool, current } = fixture("---\nkey: 1\n---\n一一");
+  await assert.rejects(
+    tool("replace_text", { find: "一", replace: "二" }),
+    /多次/,
+  );
+  await (
+    await tool("replace_text", { find: "一", replace: "二", all: true })
+  ).apply();
+  assert.equal(current.text, "---\nkey: 1\n---\n二二");
+  const { undo } = await (await tool("edit_note", { content: "编辑" })).apply();
+  assert.equal(current.text, "---\nkey: 1\n---\n编辑");
+  current.text = "作者后续保存";
+  await assert.rejects(undo(), /变动/);
+  assert.equal(current.text, "作者后续保存");
+});
+
+test("backup failure, unsaved edits and concurrent updates block replacement", async () => {
+  const { tool, vault, current, unsaved } = fixture();
+  const p = await tool("append_note", { content: "内容" });
+  unsaved("正在改稿");
+  await assert.rejects(p.apply(), /未保存/);
+  unsaved(undefined);
+  vault.adapter.read = async () => "corrupt";
+  await assert.rejects(p.apply(), /备份/);
+  assert.equal(current.text, "正文");
+  const b = fixture();
+  const q = await b.tool("append_note", { content: "内容" });
+  b.vault.process = async (f, fn) => {
+    f.text = "异地更新";
+    f.text = fn(f.text);
+  };
+  await assert.rejects(q.apply(), /变动/);
+  assert.equal(b.current.text, "异地更新");
+});
+
+test("create, link, rename, and trash only unchanged creations", async () => {
+  const { tool, files, current } = fixture();
+  const dir = await (await tool("create_folder", { path: "书" })).apply();
+  const file = await (
+    await tool("create_note", { path: "书/甲.md", content: "甲" })
+  ).apply();
+  await assert.rejects(dir.undo(), /非空/);
+  await (await tool("add_link", { target: "书/甲.md" })).apply();
+  assert.equal(current.text, "正文\n[[书/甲]]");
+  const moved = await (
+    await tool("move_note", { path: "书/甲.md", to: "乙.md" })
+  ).apply();
+  assert.ok(files.has("乙.md"));
+  await moved.undo();
+  await file.undo();
+  await dir.undo();
+  assert.deepEqual([...files.keys()], ["当前.md"]);
+});
+
+test("metadata preserves body, merges tags and blocks dangerous keys", async () => {
+  const { readFileSync } = require("node:fs");
+  const module = { exports: {} };
+  const parseYaml = (yaml) =>
+    Object.fromEntries(
+      yaml
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          const i = line.indexOf(": ");
+          return [line.slice(0, i), JSON.parse(line.slice(i + 2))];
+        }),
+    );
+  require("node:vm").runInNewContext(
+    readFileSync(require.resolve("../src/notes"), "utf8"),
+    { require: () => ({ parseYaml }), module },
+  );
+  const { app, current } = fixture();
+  const edit = (a) => module.exports.noteTool(app, a, current);
+  await (
+    await edit({ tool: "set_property", key: "复习", value: true })
+  ).apply();
+  await (await edit({ tool: "add_tags", tags: ["#文史", "读书"] })).apply();
+  await (await edit({ tool: "add_tags", tags: ["读书", "唐诗"] })).apply();
+  assert.equal(
+    current.text,
+    '---\n复习: true\ntags: ["文史","读书","唐诗"]\n---\n正文',
+  );
+  await assert.rejects(
+    edit({ tool: "set_property", key: "__proto__", value: true }),
+    /属性名/,
+  );
+});

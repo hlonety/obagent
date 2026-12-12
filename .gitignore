@@ -1,0 +1,6 @@
+/main.js
+node_modules/
+*.zip
+data.json
+.env*
+.DS_Store

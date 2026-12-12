@@ -1,0 +1,284 @@
+.workspace-leaf-content[data-type="vaultmind-assistant-chat"]
+  .view-content.vm-shell {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  height: 100%;
+  min-height: 0;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  --vm-accent: #18786e;
+  --vm-tint: rgba(32, 151, 132, 0.09);
+}
+.theme-dark .vm-shell {
+  --vm-accent: #76d6bd;
+  --vm-tint: rgba(99, 208, 183, 0.1);
+}
+.vm-shell *,
+.vm-connect * {
+  box-sizing: border-box;
+}
+.vm-shell .vm-row,
+.vm-connect .vm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.vm-shell .vm-header {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+.vm-shell .vm-brand {
+  color: var(--vm-accent);
+  font-size: 15px;
+  letter-spacing: -0.35px;
+}
+.vm-shell button.vm-connect-btn,
+.vm-shell button.vm-icon {
+  box-shadow: none;
+  background: transparent;
+  font-size: 12px;
+  min-height: 34px;
+  padding: 4px 6px;
+  color: var(--text-muted);
+  width: auto;
+}
+.vm-shell button.vm-connect-btn {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: right;
+  display: block;
+}
+.vm-shell button.vm-icon {
+  flex: none;
+}
+.vm-shell .vm-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+.vm-shell .vm-home {
+  padding-top: clamp(2px, 3vh, 30px);
+}
+.vm-shell .vm-kicker {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vm-accent);
+  letter-spacing: 1.5px;
+}
+.vm-shell .vm-home h2 {
+  font-size: 21px;
+  line-height: 1.35;
+  margin: 8px 0;
+  color: var(--text-normal);
+}
+.vm-shell .vm-sub,
+.vm-connect .vm-sub {
+  display: block;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  margin: 0;
+  white-space: normal;
+}
+.vm-shell .vm-home p {
+  margin: 0 0 16px;
+}
+.vm-shell button.vm-preset {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  height: auto;
+  padding: 12px 8px 12px 0;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  box-shadow: none;
+  background: transparent;
+  text-align: left;
+}
+.vm-shell button.vm-preset:hover,
+.vm-shell button.vm-icon:hover {
+  background: var(--background-modifier-hover);
+}
+.vm-shell .vm-symbol,
+.vm-shell .vm-next {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.vm-shell .vm-symbol {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--vm-tint);
+  color: var(--vm-accent);
+}
+.vm-shell .vm-next {
+  color: var(--text-faint);
+}
+.vm-shell .vm-label {
+  flex: 1;
+}
+.vm-shell .vm-label strong {
+  display: block;
+  font-size: 14px;
+  color: var(--text-normal);
+  margin-bottom: 3px;
+  white-space: normal;
+}
+.vm-shell .vm-home .vm-example {
+  font-size: 13px;
+  line-height: 1.75;
+  margin: 20px 0 0;
+  color: var(--text-muted);
+}
+.vm-shell .vm-foot {
+  border-top: 1px solid var(--background-modifier-border);
+  padding: 10px 12px max(12px, env(safe-area-inset-bottom));
+}
+.vm-shell .vm-target {
+  font-size: 12px;
+  margin-bottom: 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+}
+.vm-shell textarea.vm-input {
+  display: block;
+  resize: vertical;
+  width: 100%;
+  min-height: 58px;
+  max-height: 26vh;
+  padding: 10px 12px;
+  font-size: 16px;
+  line-height: 1.5;
+  border-radius: 12px;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  border: 1px solid var(--background-modifier-border);
+}
+.vm-shell .vm-controls {
+  margin-top: 8px;
+}
+.vm-shell .vm-controls .vm-sub {
+  flex: 1;
+  font-size: 11px;
+}
+.vm-shell .vm-mode {
+  width: auto;
+  min-height: 34px;
+  font-size: 13px;
+}
+.vm-shell .vm-row button,
+.vm-connect .vm-row button {
+  width: auto;
+}
+.vm-shell .vm-row button.mod-cta {
+  color: white;
+  background: #18786e;
+  min-height: 36px;
+}
+.vm-shell .vm-user,
+.vm-shell .vm-reply,
+.vm-shell .vm-preview,
+.vm-shell .vm-step,
+.vm-shell .vm-error {
+  white-space: pre-wrap;
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  margin: 10px 0;
+}
+.vm-shell .vm-user {
+  background: var(--vm-tint);
+  margin-left: 9%;
+  border-radius: 14px 14px 3px 14px;
+  padding: 10px 13px;
+}
+.vm-shell .vm-step {
+  color: var(--vm-accent);
+  font-size: 13px;
+  border-left: 2px solid currentColor;
+  padding-left: 10px;
+}
+.vm-shell .vm-status {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 6px 0 15px;
+}
+.vm-shell .vm-error {
+  color: var(--text-error);
+}
+.vm-shell .vm-review {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: 14px;
+  margin: 12px 0;
+}
+.vm-shell .vm-preview {
+  max-height: 30vh;
+  overflow-y: auto;
+  font-size: 13px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.vm-shell .vm-review .vm-row {
+  justify-content: flex-end;
+}
+.vm-connect .vm-field {
+  display: block;
+  font-weight: 600;
+  font-size: 14px;
+  margin: 16px 0 0;
+}
+.vm-connect .vm-field input {
+  display: block;
+  width: 100%;
+  margin: 5px 0 0;
+  font-size: 16px;
+  min-height: 38px;
+  font-weight: 400;
+}
+.vm-connect .vm-info {
+  font-size: 14px;
+  margin: 12px 0;
+  color: var(--text-normal);
+}
+.vm-connect .vm-sub {
+  margin: 10px 0;
+}
+.vm-connect .vm-picker {
+  margin-top: 10px;
+}
+.vm-connect .vm-picker select {
+  max-width: 100%;
+}
+.vm-connect .vm-picker [hidden] {
+  display: none;
+}
+body:not(.is-mobile) .vm-shell .vm-foot {
+  padding-bottom: 25px;
+}
+.is-mobile .vm-shell .vm-foot {
+  padding-bottom: max(42px, env(safe-area-inset-bottom));
+}
+.is-mobile .vm-shell .vm-home {
+  padding-top: 4px;
+}
+.is-mobile .vm-shell button.vm-preset {
+  padding: 9px 4px 9px 0;
+}
