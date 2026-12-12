@@ -193,7 +193,11 @@ test("mobile-like bundle can load with only Obsidian imports", () => {
       };
     },
   });
-  assert.equal(module.exports.name, "VaultMind");
+  assert.equal(module.exports.name, "obagent");
+  const manifest = require("../manifest.json");
+  assert.equal(manifest.name, "obagent");
+  assert.equal(manifest.id, "vaultmind-assistant");
+  assert.equal(manifest.version, require("../package.json").version);
 });
 
 test("legacy connection keeps its secret and model across provider switches", async () => {

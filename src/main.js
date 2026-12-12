@@ -766,7 +766,7 @@ class Assistant extends ItemView {
     return VIEW;
   }
   getDisplayText() {
-    return "智库助手";
+    return "obagent";
   }
   getIcon() {
     return "sparkles";
@@ -788,7 +788,7 @@ class Assistant extends ItemView {
     const bar = el(root, "div", "vm-row vm-header");
     const brandWrap = el(bar, "div", "vm-brand-wrap");
     setIcon(el(brandWrap, "span", "vm-brand-icon"), "sparkles");
-    el(brandWrap, "strong", "vm-brand", "VaultMind");
+    el(brandWrap, "strong", "vm-brand", "obagent");
 
     this.connect = el(bar, "div", "vm-connect-btn");
     el(this.connect, "span", "vm-dot");
@@ -1279,7 +1279,7 @@ class Assistant extends ItemView {
   }
 }
 
-module.exports = class VaultMind extends Plugin {
+module.exports = class obagent extends Plugin {
   onload() {
     this.register(() => this.connectionModal?.close());
     this.stack = [];
@@ -1289,7 +1289,7 @@ module.exports = class VaultMind extends Plugin {
     try {
       renderStyle(this.app, this.style);
     } catch {
-      new Notice("智库助手未能恢复本地显示选项。");
+      new Notice("obagent 未能恢复本地显示选项。");
     }
     const active = this.app.workspace.getActiveFile();
     this.current = active?.extension === "md" ? active : null;
@@ -1303,10 +1303,10 @@ module.exports = class VaultMind extends Plugin {
       }),
     );
     this.registerEvent(this.app.vault.on("rename", () => this.refresh()));
-    this.addRibbonIcon("sparkles", "智库助手", () => this.openAssistant());
+    this.addRibbonIcon("sparkles", "obagent", () => this.openAssistant());
     this.addCommand({
       id: "open",
-      name: "打开智库助手",
+      name: "打开 obagent",
       callback: () => this.openAssistant(),
     });
     this.addCommand({

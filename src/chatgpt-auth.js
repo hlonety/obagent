@@ -365,7 +365,7 @@ async function login({ hostId, previous, signal, open, request }) {
         code_challenge_method: "S256",
         code_challenge: challenge,
       });
-      if (!previous) args.set("agent_name_hint", "VaultMind 智库助手");
+      if (!previous) args.set("agent_name_hint", "obagent");
       if (previous?.id_token) args.set("id_token_hint", previous.id_token);
       if (previous?.email) args.set("login_hint", previous.email);
       Promise.resolve()

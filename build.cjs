@@ -21,7 +21,7 @@ const modules = files.map((file) => {
   );
 });
 const output = `"use strict";
-// VaultMind by hlonety. Generated from src/ by build.cjs
+// obagent by hlonety. Generated from src/ by build.cjs
 const factories = {${modules.join(",\n")}};
 const cache = Object.create(null);
 function load(id) {
@@ -36,4 +36,4 @@ module.exports=load("./main");
 `;
 new vm.Script(output);
 fs.writeFileSync("main.js", output);
-console.log("VaultMind built:", files.join(", "));
+console.log("obagent built:", files.join(", "));
