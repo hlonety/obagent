@@ -2,14 +2,14 @@
 
 给刚开始使用 Obsidian 的人。描述想要的结果，助手会检查笔记库，分步调用工具，在改动前说明影响。支持桌面和手机，无需安装 Copilot、另开电脑或自建中转服务。
 
-**0.1.0 预览版** · Obsidian 1.11.4 及以上 · [下载与版本记录](https://github.com/hlonety/vaultmind/releases/tag/0.1.0)
+**0.1.1 预览版** · Obsidian 1.11.4 及以上 · [下载与版本记录](https://github.com/hlonety/vaultmind/releases/tag/0.1.1)
 
 <img src="docs/mobile.png" alt="Obsidian 手机模拟模式中的智库助手主页" width="320">
 
 ## 安装
 
 1. 在 Obsidian 的「设置 → 第三方插件 → 浏览」中搜索并安装 **BRAT**，启用它。
-2. 在 BRAT 的设置中选择 **Add beta plugin**，粘贴 `https://github.com/hlonety/vaultmind`，明确选择 **0.1.0**。这是公开仓库，通常可留空 GitHub 令牌。
+2. 在 BRAT 的设置中选择 **Add beta plugin**，粘贴 `https://github.com/hlonety/vaultmind`，选择 **Latest version** 或明确选择 **0.1.1**。这是公开仓库，通常可留空 GitHub 令牌。
 3. 在第三方插件列表启用 **VaultMind 智库助手**。打开命令面板，搜索「打开智库助手」，或点侧边栏的星光图标。
 
 也可以下载 Release 中的安装 ZIP，解压后把 `main.js`、`manifest.json`、`styles.css` 放进当前库的 `.obsidian/plugins/vaultmind-assistant/`，重启后启用。在自定义配置目录的库中请使用相应路径。GitHub 自动生成的 Source code 压缩包需要先构建。
