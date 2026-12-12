@@ -70,10 +70,15 @@ const presets = [
     () => [{ tool: "inspect_settings" }, { tool: "view_style" }],
   ],
 ];
+const EXAMPLES = [
+  "把新笔记放进收件箱，移动文件时自动更新链接",
+  "读一下当前笔记，把第二段整理成要点清单，保留原链接",
+  "搜索标题或正文包含「周计划」的笔记并列出来，先不要改",
+];
 
 function el(parent, tag, cls, text) {
   const node = parent.ownerDocument.createElement(tag);
-  node.className = cls;
+  if (cls) node.className = cls;
   if (text !== undefined) node.textContent = text;
   parent.appendChild(node);
   return node;
@@ -90,6 +95,11 @@ function button(parent, text, onClick, cls = "", icon = "") {
   }
   return b;
 }
+function setButtonVisual(b, icon, text) {
+  b.replaceChildren();
+  if (icon) setIcon(el(b, "span", "vm-btn-icon"), icon);
+  if (text !== undefined) el(b, "span", "vm-btn-text", text);
+}
 function field(parent, title, value, placeholder, type = "text") {
   const label = el(parent, "label", "vm-field", title);
   const input = el(label, "input", "");
@@ -103,6 +113,53 @@ function field(parent, title, value, placeholder, type = "text") {
 }
 function fail(message) {
   new Notice(message, 6000);
+}
+function reviewMeta(change) {
+  if (change.title === "撤销上一步")
+    return { badge: "撤销确认", icon: "rotate-ccw", tone: "neutral" };
+  if (change.risk === "sensitive")
+    return { badge: "敏感变更", icon: "shield-alert", tone: "sensitive" };
+  if (change.risk === "write" || change.risk === "append")
+    return { badge: "写入确认", icon: "pencil-line", tone: "write" };
+  return { badge: "读取授权", icon: "eye", tone: "read" };
+}
+function splitDiffLeft(left) {
+  for (const sep of [" · ", "　"]) {
+    const idx = left.lastIndexOf(sep);
+    if (idx > 0)
+      return [left.slice(0, idx), left.slice(idx + sep.length)];
+  }
+  return [null, left];
+}
+function renderPreview(container, text) {
+  const lines = String(text || "").split(/\r?\n/);
+  for (const line of lines) {
+    if (line === "原文片段" || line === "新稿片段") {
+      el(container, "div", "vm-preview-section", line);
+      continue;
+    }
+    const parts = line.split(" → ");
+    if (parts.length === 2 && line.length <= 160) {
+      const [key, oldVal] = splitDiffLeft(parts[0]);
+      const row = el(
+        container,
+        "div",
+        key ? "vm-diff-row" : "vm-diff-row is-plain",
+      );
+      if (key) el(row, "span", "vm-diff-key", key);
+      const vals = el(row, "span", "vm-diff-values");
+      el(vals, "span", "vm-diff-old", oldVal);
+      el(vals, "span", "vm-diff-arrow", "→");
+      el(vals, "span", "vm-diff-new", parts[1]);
+      continue;
+    }
+    el(
+      container,
+      "div",
+      line ? "vm-preview-line" : "vm-preview-line is-empty",
+      line,
+    );
+  }
 }
 
 class Connect extends Modal {
@@ -118,7 +175,7 @@ class Connect extends Modal {
     el(
       root,
       "p",
-      "vm-sub",
+      "vm-sub vm-connect-intro",
       "使用兼容 OpenAI Chat Completions 的服务。填写服务商给你的地址、模型 ID 和 API 密钥，不要把密钥发到聊天里。",
     );
     const url = field(
@@ -128,60 +185,120 @@ class Connect extends Modal {
       "https://服务地址/v1",
       "url",
     );
-    const key = field(
-      root,
-      "API 密钥",
-      "",
-      current ? "留空沿用同地址的密钥" : "仅保存在 Obsidian 密钥管理中",
-      "password",
+    const keyLabel = el(root, "div", "vm-field");
+    const keyId = "vm-connect-key";
+    const keyTitle = el(keyLabel, "label", "vm-field-label", "API 密钥");
+    keyTitle.setAttribute("for", keyId);
+    const secretWrap = el(keyLabel, "div", "vm-secret-wrap");
+    const key = el(secretWrap, "input", "");
+    key.id = keyId;
+    key.type = "password";
+    key.value = "";
+    key.placeholder = current
+      ? "留空沿用同地址的密钥"
+      : "仅保存在 Obsidian 密钥管理中";
+    key.autocomplete = "off";
+    key.spellcheck = false;
+    key.autocapitalize = "none";
+    const eye = button(
+      secretWrap,
+      "显示或隐藏 API 密钥",
+      () => {
+        const show = key.type === "password";
+        key.type = show ? "text" : "password";
+        setIcon(eye, show ? "eye-off" : "eye");
+      },
+      "vm-secret-toggle",
+      "eye",
     );
-    const picker = el(root, "div", "vm-row vm-picker");
-    const model = field(
-      root,
-      "模型 ID",
-      current?.model,
-      "从服务商复制或从列表选择",
+    const modelBlock = el(root, "div", "vm-field");
+    const modelHead = el(modelBlock, "div", "vm-field-head");
+    const modelId = "vm-connect-model";
+    const modelLabel = el(modelHead, "label", "vm-field-label", "模型 ID");
+    modelLabel.setAttribute("for", modelId);
+    const picker = el(modelBlock, "div", "vm-picker");
+    picker.hidden = true;
+    const setInfo = (msg, state = "") => {
+      info.textContent = msg || "";
+      info.hidden = !msg;
+      if (state) info.dataset.state = state;
+      else delete info.dataset.state;
+    };
+    const fetchButton = button(
+      modelHead,
+      "获取可用模型",
+      async () => {
+        fetchButton.disabled = true;
+        setInfo("正在向上方地址请求模型列表…", "loading");
+        const target = url.value;
+        try {
+          const ids = await listModels(this.app, target, key.value, requestUrl);
+          if (url.value !== target || this.controller.signal.aborted) return;
+          picker.replaceChildren();
+      const pickerWrap = el(picker, "div", "vm-select-wrap");
+      const list = el(pickerWrap, "select", "");
+      list.setAttribute("aria-label", "可用模型");
+      el(list, "option", "", "从列表选择聊天模型（共 " + ids.length + " 项）").value = "";
+      for (const id of ids) el(list, "option", "", id).value = id;
+      if (model.value && ids.includes(model.value)) list.value = model.value;
+      list.onchange = () => {
+        if (list.value) model.value = list.value;
+      };
+      setIcon(el(pickerWrap, "span", "vm-mode-chevron"), "chevron-down");
+          picker.hidden = false;
+          setButtonVisual(fetchButton, "refresh-cw", "刷新列表");
+          setInfo("请选择支持聊天和 JSON 输出的模型。", "ok");
+        } catch (e) {
+          setInfo(e.message, "err");
+        } finally {
+          fetchButton.disabled = false;
+        }
+      },
+      "vm-fetch-btn",
     );
-    const fetchButton = button(picker, "获取可用模型", async () => {
-      fetchButton.disabled = true;
-      info.textContent = "正在向上方地址请求模型列表…";
-      const target = url.value;
-      try {
-        const ids = await listModels(this.app, target, key.value, requestUrl);
-        if (url.value !== target || this.controller.signal.aborted) return;
-        const list = el(picker, "select", "");
-        list.setAttribute("aria-label", "可用模型");
-        el(list, "option", "", "选择聊天模型").value = "";
-        for (const id of ids) el(list, "option", "", id).value = id;
-        list.onchange = () => {
-          if (list.value) model.value = list.value;
-        };
-        fetchButton.hidden = true;
-        info.textContent = "请选择支持聊天和 JSON 输出的模型。";
-      } catch (e) {
-        info.textContent = e.message;
-      } finally {
-        fetchButton.disabled = false;
-      }
-    });
+    setButtonVisual(fetchButton, "refresh-cw", "获取可用模型");
+    const model = el(modelBlock, "input", "");
+    model.id = modelId;
+    model.type = "text";
+    model.value = current?.model || "";
+    model.placeholder = "从服务商复制或从列表选择";
+    model.autocomplete = "off";
+    model.spellcheck = false;
+    model.autocapitalize = "none";
+    modelBlock.insertBefore(model, picker);
     url.oninput = () => {
-      picker.querySelector("select")?.remove();
-      fetchButton.hidden = false;
+      picker.replaceChildren();
+      picker.hidden = true;
+      setButtonVisual(fetchButton, "refresh-cw", "获取可用模型");
     };
     el(
       root,
       "p",
-      "vm-sub",
+      "vm-sub vm-connect-note",
       "测试只发送一条问候。正式对话会发送当前笔记路径、近期对话和工具结果（含查询的设置），可能产生费用。只连接你信任的服务。",
     );
     const info = el(root, "div", "vm-info");
     info.setAttribute("role", "status");
-    const row = el(root, "div", "vm-row");
+    info.hidden = true;
+    const row = el(root, "div", "vm-row vm-modal-actions");
     const save = () => {
       const c = saveConnection(this.app, url.value, model.value, key.value);
       this.plugin.refresh();
       return c;
     };
+    button(
+      row,
+      "仅保存",
+      () => {
+        try {
+          save();
+          this.close();
+        } catch (e) {
+          setInfo(e.message, "err");
+        }
+      },
+      "vm-btn-secondary",
+    );
     const test = button(
       row,
       "保存并测试",
@@ -191,7 +308,7 @@ class Connect extends Modal {
           const config = save();
           key.value = "";
           key.placeholder = "留空沿用同地址的密钥";
-          info.textContent = "测试中…";
+          setInfo("测试连接中…", "loading");
           const result = await ask(
             this.app,
             config,
@@ -206,23 +323,15 @@ class Connect extends Modal {
           );
           if (result.tool !== "finish" || !result.message)
             throw Error("模型未按指定格式回复。");
-          info.textContent = "连接成功，可以开始对话。";
+          setInfo("连接成功，可以开始对话。", "ok");
         } catch (e) {
-          info.textContent = e.message;
+          setInfo(e.message, "err");
         } finally {
           test.disabled = false;
         }
       },
       "mod-cta",
     );
-    button(row, "仅保存", () => {
-      try {
-        save();
-        this.close();
-      } catch (e) {
-        info.textContent = e.message;
-      }
-    });
     this.controller = new AbortController();
   }
   onClose() {
@@ -235,34 +344,79 @@ class Settings extends PluginSettingTab {
   display() {
     const root = this.containerEl;
     root.replaceChildren();
-    el(root, "h3", "", "智库助手");
+    root.classList.add("vm-settings");
     const c = connection(this.app);
+
+    const card = el(root, "div", "vm-settings-card");
+    const head = el(card, "div", "vm-row vm-settings-head");
+    const titleWrap = el(head, "div", "vm-settings-title-wrap");
+    el(titleWrap, "h3", "", "VaultMind 智库助手");
     el(
-      root,
+      titleWrap,
       "p",
-      "",
-      c ? "当前模型 · " + c.model : "未连接模型。可以先使用本地快捷方案。",
-    );
-    button(root, "模型连接", () => new Connect(this.plugin).open(), "mod-cta");
-    if (c)
-      button(root, "断开连接", () => {
-        this.app.saveLocalStorage(configKey, null);
-        this.plugin.refresh();
-        this.display();
-        new Notice("已断开。可在 Obsidian 密钥管理中移除 " + c.id);
-      });
-    el(
-      root,
-      "p",
-      "",
-      "笔记修改前的明文备份位于 " +
-        this.app.vault.configDir +
-        "/vaultmind-backups/。请保护好配置目录。最近 30 步可在本次运行中逐步撤销，重载后不保留撤销列表。",
+      "vm-sub",
+      c
+        ? "模型连接已就绪，可通过对话整理笔记与设置。"
+        : "未连接外部模型，可在侧边栏先体验 4 项本地快捷方案。",
     );
     el(
-      root,
+      head,
+      "span",
+      c ? "vm-settings-status is-connected" : "vm-settings-status",
+      c ? "已连接" : "未连接",
+    );
+
+    if (c) {
+      const meta = el(card, "div", "vm-settings-meta");
+      const mRow = el(meta, "div", "vm-settings-meta-row");
+      el(mRow, "span", "vm-settings-meta-label", "当前模型");
+      el(mRow, "code", "vm-settings-meta-value", c.model);
+      const uRow = el(meta, "div", "vm-settings-meta-row");
+      el(uRow, "span", "vm-settings-meta-label", "服务地址");
+      el(uRow, "code", "vm-settings-meta-value", c.url);
+    }
+
+    const actions = el(card, "div", "vm-row vm-settings-actions");
+    button(
+      actions,
+      c ? "修改模型连接" : "配置模型连接",
+      () => new Connect(this.plugin).open(),
+      "mod-cta",
+    );
+    if (c) {
+      button(
+        actions,
+        "断开连接",
+        () => {
+          this.app.saveLocalStorage(configKey, null);
+          this.plugin.refresh();
+          this.display();
+          new Notice("已断开。可在 Obsidian 密钥管理中移除 " + c.id);
+        },
+        "vm-btn-danger-ghost",
+      );
+    }
+
+    const notes = el(root, "div", "vm-settings-notes");
+    const backupNote = el(notes, "div", "vm-settings-note");
+    setIcon(el(backupNote, "span", "vm-settings-note-icon"), "history");
+    const backupBody = el(backupNote, "div", "vm-settings-note-body");
+    el(backupBody, "strong", "", "备份与撤销");
+    const backupText = el(backupBody, "p", "vm-sub");
+    backupText.append(
+      "笔记修改前的明文备份位于 ",
+      el(backupText, "code", "", this.app.vault.configDir + "/vaultmind-backups/"),
+      "，请保护好配置目录。最近 30 步可在本次运行中逐步撤销，重载后不保留撤销列表。",
+    );
+
+    const guardNote = el(notes, "div", "vm-settings-note");
+    setIcon(el(guardNote, "span", "vm-settings-note-icon"), "shield-check");
+    const guardBody = el(guardNote, "div", "vm-settings-note-body");
+    el(guardBody, "strong", "", "权限边界");
+    el(
+      guardBody,
       "p",
-      "",
+      "vm-sub",
       "权限只影响当前笔记的追加和精确替换。设置、全文重写、目录、其他笔记及向模型发送笔记资料始终单独确认。",
     );
   }
@@ -287,48 +441,83 @@ class Assistant extends ItemView {
   getIcon() {
     return "sparkles";
   }
+  resizeInput() {
+    if (!this.input) return;
+    const isMobile =
+      this.contentEl.ownerDocument.body.classList.contains("is-mobile");
+    const maxPx = isMobile ? 120 : 160;
+    this.input.style.height = "auto";
+    const next = Math.min(this.input.scrollHeight, maxPx);
+    if (next > 0) this.input.style.height = next + "px";
+  }
   async onOpen() {
     const root = this.contentEl;
     root.replaceChildren();
     root.classList.add("vm-shell");
+
     const bar = el(root, "div", "vm-row vm-header");
-    el(bar, "strong", "vm-brand", "VaultMind");
+    const brandWrap = el(bar, "div", "vm-brand-wrap");
+    setIcon(el(brandWrap, "span", "vm-brand-icon"), "sparkles");
+    el(brandWrap, "strong", "vm-brand", "VaultMind");
+
     this.connect = button(
       bar,
       "连接模型",
       () => new Connect(this.plugin).open(),
       "vm-connect-btn",
     );
+    this.connect.replaceChildren();
+    el(this.connect, "span", "vm-dot");
+    this.connectLabel = el(this.connect, "span", "vm-connect-label", "连接模型");
+
+    const headerActions = el(bar, "div", "vm-row vm-header-actions");
     this.undo = button(
-      bar,
+      headerActions,
       "撤销上一步",
       () => this.restore(),
-      "vm-icon",
-      "undo-2",
+      "vm-icon vm-undo-btn",
     );
+    this.undo.replaceChildren();
+    this.undo.setAttribute("aria-label", "撤销上一步");
+    this.undo.title = "撤销上一步";
+    setIcon(el(this.undo, "span", "vm-icon-glyph"), "undo-2");
+    this.undoBadge = el(this.undo, "span", "vm-badge");
+    this.undoBadge.hidden = true;
+
     this.reset = button(
-      bar,
+      headerActions,
       "新对话",
       () => this.welcome(),
       "vm-icon",
       "message-square-plus",
     );
+
     this.log = el(root, "div", "vm-log");
     this.log.setAttribute("role", "log");
+
     const foot = el(root, "div", "vm-foot");
-    this.target = el(foot, "div", "vm-target");
-    this.input = el(foot, "textarea", "vm-input");
-    this.input.rows = 2;
+    const targetBar = el(foot, "div", "vm-target-bar");
+    this.target = el(targetBar, "div", "vm-target");
+    setIcon(el(this.target, "span", "vm-target-icon"), "file-text");
+    this.targetText = el(this.target, "span", "vm-target-text");
+
+    const composer = el(foot, "div", "vm-composer");
+    this.input = el(composer, "textarea", "vm-input");
+    this.input.rows = 1;
     this.input.placeholder = "想让 Obsidian 帮你做什么？";
     this.input.setAttribute("aria-label", "输入要求");
+    this.input.oninput = () => this.resizeInput();
     this.input.onkeydown = (e) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) {
         e.preventDefault();
         this.submit();
       }
     };
-    const controls = el(foot, "div", "vm-row vm-controls");
-    this.mode = el(controls, "select", "vm-mode");
+
+    const controls = el(composer, "div", "vm-row vm-controls");
+    const modeWrap = el(controls, "div", "vm-row vm-mode-wrap");
+    const selectWrap = el(modeWrap, "div", "vm-mode-select-wrap");
+    this.mode = el(selectWrap, "select", "vm-mode");
     this.mode.setAttribute("aria-label", "改稿权限");
     for (const [value, label] of MODES)
       el(this.mode, "option", "", label).value = value;
@@ -336,17 +525,24 @@ class Assistant extends ItemView {
       MODES.find(
         ([m]) => m === this.app.loadLocalStorage("vaultmind.mode"),
       )?.[0] || "ask";
-    this.hint = el(controls, "span", "vm-sub");
+    setIcon(el(selectWrap, "span", "vm-mode-chevron"), "chevron-down");
+    this.hint = el(modeWrap, "span", "vm-sub vm-hint");
     this.mode.onchange = () => {
       this.app.saveLocalStorage("vaultmind.mode", this.mode.value);
       this.refresh();
     };
+
+    const sendWrap = el(controls, "div", "vm-row vm-send-wrap");
+    el(sendWrap, "span", "vm-kbd-hint", "⌘/Ctrl ↵");
     this.send = button(
-      controls,
+      sendWrap,
       "发送",
       () => (this.controller ? this.controller.abort() : this.submit()),
       "mod-cta vm-send",
     );
+    setButtonVisual(this.send, "arrow-up", "发送");
+    this.sendState = "idle";
+
     this.registerEvent(
       this.app.workspace.on("file-open", (file) => {
         if (file?.extension === "md") {
@@ -367,17 +563,19 @@ class Assistant extends ItemView {
     this.messages = [];
     this.log.replaceChildren();
     const home = el(this.log, "div", "vm-home");
-    el(home, "div", "vm-kicker", "本地快捷方案");
-    el(home, "h2", "", "先从哪一步开始？");
+    const hero = el(home, "div", "vm-hero");
+    el(hero, "div", "vm-kicker", "本地快捷方案");
+    el(hero, "h2", "", "先从哪一步开始？");
     el(
-      home,
+      hero,
       "p",
       "vm-sub",
-      "下面四项无需连接模型。点开看一看，确认后才会改动。",
+      "下面四项无需连接模型，点开预览确认后才会改动。",
     );
+    const group = el(home, "div", "vm-preset-group");
     for (const [icon, title, note, actions] of presets) {
       const b = button(
-        home,
+        group,
         "",
         () => this.start(title, actions(this.app)),
         "vm-preset",
@@ -388,51 +586,150 @@ class Assistant extends ItemView {
       el(label, "small", "vm-sub", note);
       setIcon(el(b, "span", "vm-next"), "chevron-right");
     }
-    el(
-      home,
-      "p",
-      "vm-example",
-      "连接模型后试试说「把新笔记放进收件箱，以后移动文件时自动更新链接」。",
-    );
+    const examples = el(home, "div", "vm-examples");
+    el(examples, "div", "vm-examples-title", "连接模型后可以试试这样说");
+    const chips = el(examples, "div", "vm-chip-list");
+    for (const text of EXAMPLES) {
+      button(
+        chips,
+        text,
+        () => {
+          this.input.value = text;
+          this.resizeInput();
+          this.input.focus();
+        },
+        "vm-prompt-chip",
+      );
+    }
     this.log.scrollTop = 0;
     this.refresh();
   }
   refresh() {
     if (!this.connect) return;
     const config = connection(this.app);
-    this.connect.textContent = config?.model || "连接模型";
+    this.connectLabel.textContent = config?.model || "连接模型";
+    this.connect.classList.toggle("is-connected", Boolean(config));
     this.connect.title = config ? "模型连接 · " + config.model : "连接模型";
     this.hint.textContent = hints[this.mode.value];
-    this.target.textContent =
-      "当前笔记 · " +
-      (this.controller
-        ? this.pinned?.path || "未打开"
-        : this.plugin.current?.path || "未打开");
-    this.target.title = this.target.textContent;
-    this.undo.disabled = !this.plugin.stack.length || this.plugin.busy;
+
+    const activePath = this.controller
+      ? this.pinned?.path
+      : this.plugin.current?.path;
+    this.target.classList.toggle("is-active", Boolean(activePath));
+    this.targetText.textContent = "当前笔记 · " + (activePath || "未打开");
+    this.target.title = this.targetText.textContent;
+
+    const stackCount = this.plugin.stack.length;
+    this.undo.disabled = !stackCount || this.plugin.busy;
+    this.undoBadge.textContent = stackCount > 99 ? "99+" : String(stackCount);
+    this.undoBadge.hidden = stackCount === 0;
+
     this.mode.disabled =
       this.reset.disabled =
       this.connect.disabled =
         !!this.controller;
-    this.send.textContent = this.controller ? "停止" : "发送";
+
+    const running = Boolean(this.controller);
+    this.send.classList.toggle("is-running", running);
+    const nextState = running ? "running" : "idle";
+    if (this.sendState !== nextState) {
+      this.sendState = nextState;
+      setButtonVisual(
+        this.send,
+        running ? "square" : "arrow-up",
+        running ? "停止" : "发送",
+      );
+    }
   }
   line(message, cls = "vm-reply") {
-    const node = el(this.log, "div", cls, message);
+    const node = el(this.log, "div", cls);
+    if (cls === "vm-step") {
+      setIcon(el(node, "span", "vm-step-icon"), "check");
+      el(node, "span", "vm-step-text", message);
+    } else if (cls === "vm-error") {
+      setIcon(el(node, "span", "vm-error-icon"), "alert-circle");
+      el(node, "span", "vm-error-text", message);
+    } else if (cls.split(" ").includes("is-live")) {
+      el(node, "span", "vm-pulse");
+      node._textEl = el(node, "span", "vm-status-text", message);
+    } else if (message) {
+      node.textContent = message;
+    }
     this.log.scrollTop = this.log.scrollHeight;
     return node;
+  }
+  reply(message, page = null) {
+    const block = el(this.log, "div", "vm-reply-block");
+    el(block, "div", "vm-reply", message);
+    const tools = el(block, "div", "vm-row vm-reply-tools");
+    const copy = button(
+      tools,
+      "复制",
+      async () => {
+        try {
+          if (this.contentEl.ownerDocument.defaultView?.navigator?.clipboard) {
+            await this.contentEl.ownerDocument.defaultView.navigator.clipboard.writeText(
+              message,
+            );
+            setButtonVisual(copy, "check", "已复制");
+            setTimeout(() => setButtonVisual(copy, "copy", "复制"), 1500);
+          }
+        } catch {
+          fail("未能复制内容。");
+        }
+      },
+      "vm-reply-action",
+    );
+    setButtonVisual(copy, "copy", "复制");
+    if (page) {
+      const openPage = button(
+        tools,
+        "打开「" + pages[page] + "」",
+        () => {
+          const panel = this.app.setting;
+          if (!panel?.openTabById) {
+            fail("请打开设置 → " + pages[page]);
+            return;
+          }
+          panel.open();
+          panel.openTabById(page);
+        },
+        "vm-reply-action vm-page-btn",
+      );
+      setButtonVisual(openPage, "external-link", "打开「" + pages[page] + "」");
+    }
+    this.log.scrollTop = this.log.scrollHeight;
+    return block;
   }
   confirm(change, signal) {
     if (signal.aborted) throw Error("已停止。");
     return new Promise((resolve, reject) => {
+      const meta = reviewMeta(change);
       const card = this.line("", "vm-review");
-      el(card, "strong", "", change.title);
-      const preview = el(card, "div", "vm-preview", change.preview);
-      const row = el(card, "div", "vm-row");
+      card.dataset.tone = meta.tone;
+
+      const head = el(card, "div", "vm-review-head");
+      const metaRow = el(head, "div", "vm-row vm-review-meta");
+      const badge = el(metaRow, "span", "vm-review-badge");
+      setIcon(el(badge, "span", "vm-review-badge-icon"), meta.icon);
+      el(badge, "span", "", meta.badge);
+      const stateSlot = el(metaRow, "span", "vm-review-state");
+      stateSlot.hidden = true;
+      el(head, "strong", "vm-review-title", change.title);
+
+      const preview = el(card, "div", "vm-preview");
+      renderPreview(preview, change.preview);
+
+      const row = el(card, "div", "vm-row vm-review-actions");
       const end = (ok) => {
         signal.removeEventListener("abort", cancel);
         row.remove();
-        preview.remove();
-        el(card, "small", "vm-sub", ok ? "已批准" : "已取消");
+        card.classList.add("is-settled", ok ? "is-approved" : "is-declined");
+        stateSlot.textContent = ok ? "已批准" : "已取消";
+        stateSlot.hidden = false;
+        const details = el(card, "details", "vm-review-details");
+        el(details, "summary", "", "查看变更详情");
+        details.appendChild(preview);
         if (ok) resolve();
         else
           reject(
@@ -443,8 +740,14 @@ class Assistant extends ItemView {
           );
       };
       const cancel = () => end(false);
-      button(row, "取消", cancel);
-      button(row, "批准", () => end(true), "mod-cta");
+      button(row, "取消", cancel, "vm-btn-secondary");
+      const approve = button(
+        row,
+        "批准",
+        () => end(true),
+        "mod-cta vm-btn-approve",
+      );
+      setButtonVisual(approve, "check", "批准");
       signal.addEventListener("abort", cancel, { once: true });
       this.log.scrollTop = this.log.scrollHeight;
     });
@@ -486,6 +789,7 @@ class Assistant extends ItemView {
     }
     if (this.plugin.busy) return;
     this.input.value = "";
+    this.resizeInput();
     void this.start(text);
   }
   async start(text, local) {
@@ -502,7 +806,14 @@ class Assistant extends ItemView {
     this.log.querySelector(".vm-home")?.remove();
     this.line(text, "vm-user");
     p.refresh();
-    const status = this.line(local ? "正在检查…" : "等待模型…", "vm-status");
+    const status = this.line(
+      local ? "正在检查…" : "等待模型…",
+      "vm-status is-live",
+    );
+    const setStatus = (msg) => {
+      if (status._textEl) status._textEl.textContent = msg;
+      else status.textContent = msg;
+    };
     const runner = createRunner({
       app: this.app,
       current,
@@ -512,18 +823,18 @@ class Assistant extends ItemView {
       undoStack: p.stack,
       report: (s) => this.line(s, "vm-step"),
       confirm: async (change) => {
-        status.textContent = "等待你的批准";
+        setStatus("等待你的批准");
         await this.confirm(change, signal);
-        status.textContent = "正在执行…";
+        setStatus("正在执行…");
       },
     });
     try {
       if (local) {
         for (const action of local) {
           const result = await runner.step(action);
-          if (action.tool === "inspect_settings") this.line(result);
+          if (action.tool === "inspect_settings") this.reply(result);
           if (action.tool === "view_style")
-            this.line(
+            this.reply(
               "插件显示选项 · " + (result === "{}" ? "跟随主题" : result),
             );
         }
@@ -543,7 +854,7 @@ class Assistant extends ItemView {
           signal,
           runner,
           request: (messages, s) => {
-            status.textContent = "等待模型…";
+            setStatus("等待模型…");
             return ask(this.app, config, messages, s, requestUrl);
           },
           report: (s) => this.line(s, "vm-step"),
@@ -553,17 +864,7 @@ class Assistant extends ItemView {
           { role: "assistant", content: answer.text },
         );
         this.messages = this.messages.slice(-6);
-        this.line(answer.text);
-        if (answer.page)
-          button(this.log, "打开「" + pages[answer.page] + "」", () => {
-            const panel = this.app.setting;
-            if (!panel?.openTabById) {
-              fail("请打开设置 → " + pages[answer.page]);
-              return;
-            }
-            panel.open();
-            panel.openTabById(answer.page);
-          });
+        this.reply(answer.text, answer.page);
       }
     } catch (e) {
       this.line(e.message, "vm-error");
@@ -573,7 +874,7 @@ class Assistant extends ItemView {
         runner.count
           ? "本次已完成 " + runner.count + " 步改动 · 可用顶部箭头撤销"
           : "本次没有执行写入",
-        "vm-status",
+        "vm-status vm-summary",
       );
       this.controller = null;
       p.busy = false;
