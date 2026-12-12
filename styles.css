@@ -1060,6 +1060,26 @@
 .vm-connect .vm-connect-intro {
   margin-bottom: 12px;
 }
+.vm-connect .vm-server {
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.vm-connect .vm-chatgpt-login,
+.vm-connect .vm-provider-panel > button {
+  width: 100%;
+  margin-top: 10px;
+  min-height: 38px;
+}
+.vm-connect button.vm-chatgpt-login {
+  background: #171717;
+  color: white;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 500;
+}
+.vm-connect .vm-provider-panel [hidden] {display:none !important;}
 
 .vm-connect .vm-field {
   display: block;

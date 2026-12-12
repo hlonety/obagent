@@ -5,6 +5,7 @@ const {
   Modal,
   PluginSettingTab,
   Notice,
+  Platform,
   requestUrl,
   setIcon,
 } = require("obsidian");
@@ -17,6 +18,21 @@ const {
 } = require("./model");
 const { createRunner, runAgent, pages } = require("./agent");
 const { renderStyle } = require("./appearance");
+const { providers, providerFor, custom } = require("./providers");
+const chatgpt = require("./chatgpt");
+
+function askConnected(app, config, messages, signal) {
+  if (config.kind === "chatgpt")
+    return chatgpt.respond(app, config, messages, signal, requestUrl);
+  return ask(app, config, messages, signal, requestUrl);
+}
+
+function openBrowser(url) {
+  if (new URL(url).origin !== "https://auth.openai.com")
+    throw Error("授权地址不正确。");
+  const load = window.require;
+  return load("electron").shell.openExternal(url);
+}
 
 const VIEW = "vaultmind-assistant-chat";
 const MODES = [
@@ -163,28 +179,105 @@ function renderPreview(container, text) {
 }
 
 class Connect extends Modal {
-  constructor(plugin) {
+  constructor(plugin, changed = () => {}) {
     super(plugin.app);
     this.plugin = plugin;
+    this.changed = () => {
+      plugin.refresh();
+      changed();
+    };
   }
   onOpen() {
+    this.plugin.connectionModal?.close();
+    this.plugin.connectionModal = this;
     this.titleEl.textContent = "连接你的模型";
     const root = this.contentEl;
     root.classList.add("vm-connect");
     const current = connection(this.app);
+    const desktop = Platform.isDesktop && typeof window.require === "function";
+    const saved =
+      current?.kind === "chatgpt" ? "chatgpt" : providerFor(current?.url)?.name;
     el(
       root,
       "p",
       "vm-sub vm-connect-intro",
-      "使用兼容 OpenAI Chat Completions 的服务。填写服务商给你的地址、模型 ID 和 API 密钥，不要把密钥发到聊天里。",
+      "选择供应商，使用预设模型或改用你已开通的模型。请勿把密钥发到聊天里。",
     );
+    const section = el(root, "div", "vm-field");
+    el(section, "label", "vm-field-label", "模型供应商").htmlFor =
+      "vm-provider";
+    const wrap = el(section, "div", "vm-picker vm-select-wrap");
+    const select = el(wrap, "select", "");
+    select.id = "vm-provider";
+    const placeholder = el(select, "option", "", "请选择供应商");
+    placeholder.value = "";
+    placeholder.disabled = true;
+    const gpt = el(
+      select,
+      "option",
+      "",
+      desktop ? "ChatGPT 订阅 · 登录授权" : "ChatGPT 订阅 · 仅桌面",
+    );
+    gpt.value = "chatgpt";
+    gpt.disabled = !desktop;
+    for (const p of providers) el(select, "option", "", p.name).value = p.name;
+    select.value = saved || "";
+    setIcon(el(wrap, "span", "vm-mode-chevron"), "chevron-down");
+    const panel = el(root, "div", "vm-provider-panel");
+    const show = () => {
+      this.controller?.abort();
+      this.controller = new AbortController();
+      panel.replaceChildren();
+      const selected = select.value;
+      if (!selected) {
+        el(
+          panel,
+          "p",
+          "vm-sub vm-connect-note",
+          desktop
+            ? "ChatGPT 可使用订阅登录。其他供应商只需填写 API 密钥，模型可以更换。"
+            : "手机上选择供应商后只需填写 API 密钥。ChatGPT 订阅登录需要桌面版。",
+        );
+        return;
+      }
+      if (selected === "chatgpt") {
+        if (desktop) this.showChatGPT(panel, current, this.controller.signal);
+        else
+          el(
+            panel,
+            "p",
+            "vm-sub vm-connect-note",
+            "此设备不支持本机登录回调，请在桌面登录，或改用 OpenAI API 密钥。",
+          );
+        return;
+      }
+      const provider = providers.find((p) => p.name === selected);
+      const latest = connection(this.app);
+      this.showAPI(
+        panel,
+        provider,
+        latest?.kind !== "chatgpt" && providerFor(latest?.url) === provider
+          ? latest
+          : null,
+        this.controller.signal,
+      );
+    };
+    select.onchange = show;
+    show();
+  }
+  showAPI(root, provider, current, signal) {
     const url = field(
       root,
       "服务地址",
-      current?.url,
+      current?.url || provider.base,
       "https://服务地址/v1",
       "url",
     );
+    if (provider !== custom) {
+      url.parentElement.remove();
+      el(root, "div", "vm-sub vm-server", new URL(provider.base).host);
+    }
+
     const keyLabel = el(root, "div", "vm-field");
     const keyId = "vm-connect-key";
     const keyTitle = el(keyLabel, "label", "vm-field-label", "API 密钥");
@@ -231,27 +324,36 @@ class Connect extends Modal {
         fetchButton.disabled = true;
         setInfo("正在向上方地址请求模型列表…", "loading");
         const target = url.value;
+        const attempt = ++revision;
         try {
           const ids = await listModels(this.app, target, key.value, requestUrl);
-          if (url.value !== target || this.controller.signal.aborted) return;
+          if (url.value !== target || signal.aborted || attempt !== revision)
+            return;
           picker.replaceChildren();
-      const pickerWrap = el(picker, "div", "vm-select-wrap");
-      const list = el(pickerWrap, "select", "");
-      list.setAttribute("aria-label", "可用模型");
-      el(list, "option", "", "从列表选择聊天模型（共 " + ids.length + " 项）").value = "";
-      for (const id of ids) el(list, "option", "", id).value = id;
-      if (model.value && ids.includes(model.value)) list.value = model.value;
-      list.onchange = () => {
-        if (list.value) model.value = list.value;
-      };
-      setIcon(el(pickerWrap, "span", "vm-mode-chevron"), "chevron-down");
+          const pickerWrap = el(picker, "div", "vm-select-wrap");
+          const list = el(pickerWrap, "select", "");
+          list.setAttribute("aria-label", "可用模型");
+          el(
+            list,
+            "option",
+            "",
+            "从列表选择聊天模型（共 " + ids.length + " 项）",
+          ).value = "";
+          for (const id of ids) el(list, "option", "", id).value = id;
+          if (model.value && ids.includes(model.value))
+            list.value = model.value;
+          list.onchange = () => {
+            if (list.value) model.value = list.value;
+          };
+          setIcon(el(pickerWrap, "span", "vm-mode-chevron"), "chevron-down");
           picker.hidden = false;
           setButtonVisual(fetchButton, "refresh-cw", "刷新列表");
           setInfo("请选择支持聊天和 JSON 输出的模型。", "ok");
         } catch (e) {
-          setInfo(e.message, "err");
+          if (!signal.aborted && attempt === revision)
+            setInfo(e.message, "err");
         } finally {
-          fetchButton.disabled = false;
+          if (attempt === revision) fetchButton.disabled = false;
         }
       },
       "vm-fetch-btn",
@@ -260,16 +362,26 @@ class Connect extends Modal {
     const model = el(modelBlock, "input", "");
     model.id = modelId;
     model.type = "text";
-    model.value = current?.model || "";
+    model.value = current?.model || provider.model;
     model.placeholder = "从服务商复制或从列表选择";
     model.autocomplete = "off";
     model.spellcheck = false;
     model.autocapitalize = "none";
     modelBlock.insertBefore(model, picker);
-    url.oninput = () => {
+    let revision = 0;
+    const resetList = () => {
+      revision++;
+      fetchButton.disabled = false;
       picker.replaceChildren();
       picker.hidden = true;
       setButtonVisual(fetchButton, "refresh-cw", "获取可用模型");
+      setInfo("");
+    };
+    key.oninput = resetList;
+    url.oninput = () => {
+      key.value = "";
+      key.placeholder = "请填写当前地址的密钥";
+      resetList();
     };
     el(
       root,
@@ -282,8 +394,9 @@ class Connect extends Modal {
     info.hidden = true;
     const row = el(root, "div", "vm-row vm-modal-actions");
     const save = () => {
+      if (signal.aborted) throw Error("当前连接已切换。");
       const c = saveConnection(this.app, url.value, model.value, key.value);
-      this.plugin.refresh();
+      this.changed();
       return c;
     };
     button(
@@ -318,7 +431,7 @@ class Connect extends Modal {
                 content: '请仅输出 JSON {"tool":"finish","message":"你好"}',
               },
             ],
-            this.controller.signal,
+            signal,
             requestUrl,
           );
           if (result.tool !== "finish" || !result.message)
@@ -332,9 +445,149 @@ class Connect extends Modal {
       },
       "mod-cta",
     );
-    this.controller = new AbortController();
+  }
+  showChatGPT(root, current, signal) {
+    el(
+      root,
+      "p",
+      "vm-sub vm-connect-note",
+      "仅限符合资格的账户。对话和工具请求会使用 ChatGPT 套餐用量或可用额度，可在 ChatGPT 设置中管理。不会自动转为 API 计费。",
+    );
+    const accountWrap = el(root, "div", "vm-picker vm-select-wrap");
+    const user = el(accountWrap, "select", "");
+    user.setAttribute("aria-label", "ChatGPT 账户");
+    setIcon(el(accountWrap, "span", "vm-mode-chevron"), "chevron-down");
+    const info = el(root, "div", "vm-info");
+    info.setAttribute("role", "status");
+    info.hidden = true;
+    const tell = (msg, state = "loading") => {
+      info.textContent = msg;
+      info.dataset.state = state;
+      info.hidden = !msg;
+    };
+    const choices = el(root, "div", "vm-picker vm-select-wrap");
+    const models = el(choices, "select", "");
+    models.setAttribute("aria-label", "ChatGPT 可用模型");
+    setIcon(el(choices, "span", "vm-mode-chevron"), "chevron-down");
+    const actions = el(root, "div", "vm-row vm-modal-actions");
+    const use = button(
+      actions,
+      "使用此模型",
+      () => {
+        try {
+          chatgpt.selectAccount(this.app, user.value, models.value);
+          this.changed();
+          this.close();
+        } catch (e) {
+          tell(e.message, "err");
+        }
+      },
+      "mod-cta",
+    );
+    const work = async (task) => {
+      user.disabled = login.disabled = logout.disabled = use.disabled = true;
+      try {
+        await task();
+      } catch (e) {
+        if (!signal.aborted) tell(e.message, "err");
+      } finally {
+        user.disabled = login.disabled = logout.disabled = false;
+        use.disabled = !models.value;
+      }
+    };
+    const refreshUsers = (id) => {
+      user.replaceChildren();
+      el(user, "option", "", "添加 ChatGPT 账户").value = "";
+      for (const a of chatgpt.accounts(this.app))
+        el(
+          user,
+          "option",
+          "",
+          a.label + (a.signedIn ? "" : " · 已退出"),
+        ).value = a.id;
+      user.value = id || "";
+      if (user.selectedIndex < 0) user.selectedIndex = 0;
+      choices.hidden = true;
+      models.replaceChildren();
+      actions.hidden = true;
+      use.disabled = true;
+      logout.hidden = !chatgpt
+        .accounts(this.app)
+        .some((a) => a.id === user.value && a.signedIn);
+    };
+    const loadModels = async () => {
+      const id = user.value;
+      if (!id || !chatgpt.accounts(this.app).find((a) => a.id === id)?.signedIn)
+        return;
+      tell("正在获取你可用的 ChatGPT 模型…");
+      const items = await chatgpt.catalog(this.app, id, requestUrl, signal);
+      if (signal.aborted) return;
+      for (const item of items)
+        el(models, "option", "", item.name).value = item.id;
+      if (current?.id === id && items.some((m) => m.id === current.model))
+        models.value = current.model;
+      choices.hidden = false;
+      actions.hidden = false;
+      tell("已授权，请选择模型。", "ok");
+    };
+    const login = button(
+      root,
+      "Continue with ChatGPT",
+      () =>
+        work(async () => {
+          tell("请在系统浏览器完成 ChatGPT 登录。关闭此窗口会取消。");
+          const id = await chatgpt.signIn(
+            this.app,
+            user.value,
+            signal,
+            openBrowser,
+            requestUrl,
+          );
+          if (signal.aborted) return;
+          refreshUsers(id);
+          if (!this.app.loadLocalStorage("vaultmind.chatgpt.onboarded")) {
+            this.app.saveLocalStorage("vaultmind.chatgpt.onboarded", true);
+            new Notice(
+              "已登录 ChatGPT。选择模型后，符合条件的请求将使用套餐用量。可在 ChatGPT 设置中管理用量。",
+              9000,
+            );
+          }
+          await loadModels();
+        }),
+      "vm-chatgpt-login",
+    );
+    const logout = button(
+      root,
+      "退出所选账户",
+      () =>
+        work(async () => {
+          const id = user.value;
+          try {
+            await chatgpt.signOut(this.app, id, requestUrl);
+            tell("已退出账户。", "ok");
+          } finally {
+            this.changed();
+            refreshUsers(id);
+          }
+        }),
+      "vm-btn-secondary",
+    );
+    user.onchange = () =>
+      work(async () => {
+        tell("");
+        refreshUsers(user.value);
+        await loadModels();
+      });
+    try {
+      refreshUsers(current?.kind === "chatgpt" ? current.id : "");
+      if (user.value) void work(loadModels);
+    } catch {
+      tell("无法打开本机 ChatGPT 账户存储。", "err");
+    }
   }
   onClose() {
+    if (this.plugin.connectionModal === this)
+      this.plugin.connectionModal = null;
     this.controller?.abort();
     this.contentEl.replaceChildren();
   }
@@ -368,6 +621,14 @@ class Settings extends PluginSettingTab {
 
     if (c) {
       const meta = el(card, "div", "vm-settings-meta");
+      const providerRow=el(meta,"div","vm-settings-meta-row");
+      el(providerRow,"span","vm-settings-meta-label","供应商");
+      let name=providerFor(c.url)?.name;
+      if(c.kind==="chatgpt"){
+        name="ChatGPT 订阅";
+        try{ name+=" · "+(chatgpt.accounts(this.app).find(a=>a.id===c.id)?.label||"请重新登录"); }catch{}
+      }
+      el(providerRow,"span","vm-settings-meta-value",name);
       const mRow = el(meta, "div", "vm-settings-meta-row");
       el(mRow, "span", "vm-settings-meta-label", "当前模型");
       el(mRow, "code", "vm-settings-meta-value", c.model);
@@ -380,14 +641,20 @@ class Settings extends PluginSettingTab {
     button(
       actions,
       c ? "修改模型连接" : "配置模型连接",
-      () => new Connect(this.plugin).open(),
+      () => new Connect(this.plugin,()=>this.display()).open(),
       "mod-cta",
     );
     if (c) {
       button(
         actions,
         "断开连接",
-        () => {
+        async () => {
+          if(c.kind==="chatgpt"){
+            try{await chatgpt.signOut(this.app,c.id,requestUrl);new Notice("ChatGPT 已退出");}
+            catch(e){fail(e.message);}
+            finally{this.plugin.refresh();this.display();}
+            return;
+          }
           this.app.saveLocalStorage(configKey, null);
           this.plugin.refresh();
           this.display();
@@ -855,7 +1122,7 @@ class Assistant extends ItemView {
           runner,
           request: (messages, s) => {
             setStatus("等待模型…");
-            return ask(this.app, config, messages, s, requestUrl);
+            return askConnected(this.app, config, messages, s);
           },
           report: (s) => this.line(s, "vm-step"),
         });
@@ -885,6 +1152,7 @@ class Assistant extends ItemView {
 
 module.exports = class VaultMind extends Plugin {
   onload() {
+    this.register(()=>this.connectionModal?.close());
     this.stack = [];
     this.busy = false;
     this.style = document.head.appendChild(document.createElement("style"));
