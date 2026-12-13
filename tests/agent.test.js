@@ -295,3 +295,61 @@ test("only note access prompts are marked as reusable reads", async () => {
     [true, true, false],
   );
 });
+
+test("parseAnswer extracts single fenced JSON block and runAgent recovers plain prose answers safely", async () => {
+  const fenced = parseAnswer(
+    '好的，我来先说明一下：\n```json\n{"tool":"finish","message":"已完成说明"}\n```',
+  );
+  assert.equal(fenced.tool, "finish");
+  assert.equal(fenced.message, "已完成说明");
+
+  const { options, app } = setup();
+  const runner = createRunner(options);
+  const config = saveConnection(
+    app,
+    "https://model.example/v1",
+    "demo",
+    "secret",
+  );
+  const reply = await runAgent({
+    ...options,
+    runner,
+    request: () =>
+      ask(app, config, [], options.signal, async () => ({
+        status: 200,
+        json: {
+          choices: [
+            {
+              message: {
+                content: "你可以在左侧边栏打开设置面板查看所有基础选项。",
+              },
+            },
+          ],
+        },
+      })),
+    input: "怎么打开设置",
+    history: [],
+  });
+  assert.equal(
+    reply.text,
+    "你可以在左侧边栏打开设置面板查看所有基础选项。",
+  );
+  assert.equal(runner.count, 0);
+
+  await assert.rejects(
+    runAgent({
+      ...options,
+      runner,
+      request: () =>
+        ask(app, config, [], options.signal, async () => ({
+          status: 200,
+          json: {
+            choices: [{ message: { content: '{"tool":"append_note"' } }],
+          },
+        })),
+      input: "追加内容",
+      history: [],
+    }),
+    /格式不完整/,
+  );
+});

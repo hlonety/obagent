@@ -174,7 +174,21 @@ async function runAgent({
   let errors = 0;
   for (let n = 0; n < 14; n++) {
     ensure(signal);
-    const action = await request(messages, signal);
+    let action;
+    try {
+      action = await request(messages, signal);
+    } catch (e) {
+      if (
+        e.formatError &&
+        typeof e.rawText === "string" &&
+        e.rawText &&
+        e.rawText.length <= 12000 &&
+        !/[{}]|"tool"|\x60{3}/.test(e.rawText)
+      ) {
+        return { text: e.rawText, page: null };
+      }
+      throw e;
+    }
     ensure(signal);
     if (action.tool === "finish") {
       if (typeof action.message !== "string" || !action.message.trim())

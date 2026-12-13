@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { requestProgress } = require("../src/progress");
+const { requestProgress, resetStreamCache } = require("../src/progress");
 const { completion } = require("../src/completion");
 const { askChatGPT } = require("../src/chatgpt-api");
 
@@ -162,4 +162,56 @@ test("ChatGPT only shows the returned summary once, ignoring encrypted content",
   );
   assert.equal(text, "answer");
   assert.deepEqual(reports, [["summary", "summary"]]);
+});
+
+test("stream probe failures cool down briefly and recover after TTL", async (t) => {
+  resetStreamCache();
+  t.mock.timers.enable({ apis: ["Date"] });
+  let allow = false;
+  let probes = 0,
+    fallbacks = 0;
+  const fetcher = async (_, req) => {
+    if (req.method === "OPTIONS") {
+      probes++;
+      if (!allow) throw Error("temporary");
+      return { ok: true };
+    }
+    return { text: thought + reply };
+  };
+  await requestProgress(
+    options("cooldown"),
+    async () => {
+      fallbacks++;
+      return { text: thought + reply };
+    },
+    signal,
+    () => {},
+    fetcher,
+  );
+  assert.equal(probes, 1);
+  assert.equal(fallbacks, 1);
+
+  allow = true;
+  await requestProgress(
+    options("cooldown"),
+    async () => {
+      fallbacks++;
+      return { text: thought + reply };
+    },
+    signal,
+    () => {},
+    fetcher,
+  );
+  assert.equal(probes, 1);
+  assert.equal(fallbacks, 2);
+
+  t.mock.timers.tick(180001);
+  await requestProgress(
+    options("cooldown"),
+    () => assert.fail("should probe again after cooldown"),
+    signal,
+    () => {},
+    fetcher,
+  );
+  assert.equal(probes, 2);
 });

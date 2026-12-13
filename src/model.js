@@ -227,7 +227,20 @@ function parseAnswer(text) {
   try {
     action = JSON.parse(trimmed);
   } catch {
-    throw Error("模型回复格式不完整，请换用能输出 JSON 的聊天模型。");
+    const fenced = [
+      ...text.matchAll(/\x60{3}(?:json)?[ \t]*\r?\n?([\s\S]*?)\s*\x60{3}/gi),
+    ];
+    if (fenced.length === 1) {
+      try {
+        action = JSON.parse(fenced[0][1].trim());
+      } catch {}
+    }
+    if (!action) {
+      const err = Error("模型回复格式不完整，请换用能输出 JSON 的聊天模型。");
+      err.formatError = true;
+      err.rawText = text.trim();
+      throw err;
+    }
   }
   if (
     typeof action?.tool !== "string" ||

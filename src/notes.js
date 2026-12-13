@@ -105,9 +105,66 @@ function unchanged(app, file, path, now, expected) {
   }
 }
 
+const BACKUP_SUBDIR = "vaultmind-backups";
+const BACKUP_PATTERN = /^(\d+)-[a-z0-9]+\.json$/;
+const MAX_BACKUPS = 50;
+const MAX_BACKUP_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
+async function listBackups(vault) {
+  const adapter = vault?.adapter;
+  if (!adapter || typeof adapter.list !== "function") return [];
+  const dir = vault.configDir + "/" + BACKUP_SUBDIR;
+  if (typeof adapter.exists === "function" && !(await adapter.exists(dir)))
+    return [];
+  let listed;
+  try {
+    listed = await adapter.list(dir);
+  } catch {
+    return [];
+  }
+  const items = [];
+  for (const path of listed?.files || []) {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    const match = BACKUP_PATTERN.exec(name);
+    if (!match) continue;
+    items.push({ path, time: Number(match[1]) });
+  }
+  return items.sort((a, b) => b.time - a.time);
+}
+
+async function pruneBackups(vault, now = Date.now()) {
+  const adapter = vault?.adapter;
+  if (!adapter || typeof adapter.remove !== "function") return 0;
+  const items = await listBackups(vault);
+  let removed = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (i < MAX_BACKUPS && now - item.time <= MAX_BACKUP_AGE_MS) continue;
+    try {
+      await adapter.remove(item.path);
+      removed++;
+    } catch {}
+  }
+  return removed;
+}
+
+async function clearBackups(vault) {
+  const adapter = vault?.adapter;
+  if (!adapter || typeof adapter.remove !== "function") return 0;
+  const items = await listBackups(vault);
+  let removed = 0;
+  for (const item of items) {
+    try {
+      await adapter.remove(item.path);
+      removed++;
+    } catch {}
+  }
+  return removed;
+}
+
 async function backup(vault, path, content) {
   const { adapter } = vault;
-  const dir = vault.configDir + "/vaultmind-backups";
+  const dir = vault.configDir + "/" + BACKUP_SUBDIR;
   if (!(await adapter.exists(dir))) await adapter.mkdir(dir);
   const key =
     dir +
@@ -123,6 +180,9 @@ async function backup(vault, path, content) {
   });
   await adapter.write(key, data);
   check((await adapter.read(key)) === data, "备份校验失败，已停止操作。");
+  try {
+    await pruneBackups(vault);
+  } catch {}
 }
 
 async function write(app, file, path, before, after) {
@@ -453,4 +513,10 @@ async function noteTool(app, a, currentFile) {
   };
 }
 
-module.exports = { noteTool, noteHelp };
+module.exports = {
+  noteTool,
+  noteHelp,
+  listBackups,
+  pruneBackups,
+  clearBackups,
+};

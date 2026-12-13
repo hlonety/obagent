@@ -245,3 +245,37 @@ test("metadata preserves body, merges tags and blocks dangerous keys", async () 
     /属性名/,
   );
 });
+
+test("backups automatically prune past count and age limits and support clearBackups", async () => {
+  const { listBackups, pruneBackups, clearBackups } = require("../src/notes");
+  const now = 1_800_000_000_000;
+  const store = new Map();
+  const dir = "配置/vaultmind-backups";
+  store.set(dir, null);
+  store.set(dir + "/notes.txt", "keep");
+  const old = now - 15 * 24 * 60 * 60 * 1000;
+  store.set(`${dir}/${old}-old01.json`, "{}");
+  for (let i = 0; i < 55; i++) {
+    store.set(`${dir}/${now - i * 1000}-b${i.toString(36)}.json`, "{}");
+  }
+  const vault = {
+    configDir: "配置",
+    adapter: {
+      exists: async (p) => store.has(p),
+      list: async (p) => ({
+        files: [...store.keys()].filter((k) => k.startsWith(p + "/")),
+        folders: [],
+      }),
+      remove: async (p) => store.delete(p),
+    },
+  };
+  const removed = await pruneBackups(vault, now);
+  assert.equal(removed, 6);
+  const remaining = await listBackups(vault);
+  assert.equal(remaining.length, 50);
+  assert.ok(store.has(dir + "/notes.txt"));
+  const cleared = await clearBackups(vault);
+  assert.equal(cleared, 50);
+  assert.equal((await listBackups(vault)).length, 0);
+  assert.ok(store.has(dir + "/notes.txt"));
+});

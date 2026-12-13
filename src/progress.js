@@ -23,8 +23,16 @@ function progressEvent(event, report) {
 // The WebView may not allow a direct cross-origin stream. Check without
 // credentials or conversation data before choosing a transport. Never replay POST.
 const direct = new Map();
+const FAIL_COOLDOWN_MS = 180000;
+function resetStreamCache() {
+  direct.clear();
+}
 async function canStream(url, fetcher) {
-  if (direct.has(url)) return direct.get(url);
+  const cached = direct.get(url);
+  if (cached) {
+    if (cached.ok || Date.now() < cached.until) return cached.ok;
+    direct.delete(url);
+  }
   const probe = new AbortController();
   const timer = setTimeout(() => probe.abort(), 1800);
   let ok = false;
@@ -43,7 +51,12 @@ async function canStream(url, fetcher) {
   } finally {
     clearTimeout(timer);
   }
-  direct.set(url, ok);
+  direct.set(
+    url,
+    ok
+      ? { ok: true, until: Infinity }
+      : { ok: false, until: Date.now() + FAIL_COOLDOWN_MS },
+  );
   return ok;
 }
 
@@ -120,7 +133,11 @@ async function requestProgress(
       },
     };
   } catch (e) {
-    if (!signal.aborted) direct.set(options.url, false);
+    if (!signal.aborted)
+      direct.set(options.url, {
+        ok: false,
+        until: Date.now() + FAIL_COOLDOWN_MS,
+      });
     throw e;
   }
 }
@@ -133,4 +150,10 @@ function eventData(block) {
     .join("\n")
     .trim();
 }
-module.exports = { reportThought, progressEvent, requestProgress, eventData };
+module.exports = {
+  reportThought,
+  progressEvent,
+  requestProgress,
+  eventData,
+  resetStreamCache,
+};
