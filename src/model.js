@@ -8,6 +8,7 @@ const {
   parameters,
   effort,
 } = require("./reasoning");
+const { completion, transportError } = require("./completion");
 const configKey = "vaultmind.connection.v1";
 
 function endpoint(raw) {
@@ -166,6 +167,7 @@ function saveConnection(
   name = "",
   previousId = null,
   catalog = [],
+  stream,
 ) {
   const target = endpoint(url);
   const entries = providers(app);
@@ -195,6 +197,7 @@ function saveConnection(
         ).join("");
   const config = {
     url: target,
+    stream: stream ?? prev?.stream ?? true,
     name,
     models: ids,
     model: ids.includes(prev?.model) ? prev.model : ids[0],
@@ -236,6 +239,8 @@ function parseAnswer(text) {
 
 async function ask(app, config, messages, signal, request) {
   const key = credentials(app, config);
+  const stream = config.stream !== false;
+  const seconds = 300;
   if (signal.aborted) throw Error("已停止");
   let timer, stop;
   try {
@@ -243,8 +248,15 @@ async function ask(app, config, messages, signal, request) {
       stop = () => reject(Error("已停止"));
       signal.addEventListener("abort", stop, { once: true });
       timer = setTimeout(
-        () => reject(Error("模型超过 90 秒没有响应，请检查网络或缩短任务。")),
-        90000,
+        () =>
+          reject(
+            Error(
+              "等待完整回复超过 " +
+                seconds +
+                " 秒，插件已停止等待。请分段生成或降低思考强度。",
+            ),
+          ),
+        seconds * 1000,
       );
     });
     const http = Promise.resolve()
@@ -254,28 +266,36 @@ async function ask(app, config, messages, signal, request) {
           method: "POST",
           throw: false,
           contentType: "application/json",
-          headers: { Authorization: "Bearer " + key },
+          headers: {
+            Authorization: "Bearer " + key,
+            ...(stream && { Accept: "text/event-stream" }),
+          },
           body: JSON.stringify({
             model: config.model,
             ...parameters(config),
-            stream: false,
+            stream,
             messages,
           }),
         }),
       )
-      .catch(() => {
-        throw Error("连接失败，请检查服务地址和网络。");
+      .catch((error) => {
+        throw transportError(error);
       });
     const response = await Promise.race([timeout, http]);
+    if (signal.aborted) throw Error("已停止");
     if (response.status < 200 || response.status >= 300) {
       const reasons = {
-        400: effort(config)
-          ? "模型或参数不匹配，请尝试将思考强度改回默认"
-          : "模型或参数不匹配",
+        400:
+          "模型或参数不匹配" +
+          (effort(config) ? "，可将思考强度改回默认" : "") +
+          (stream ? "，或在供应商设置关闭流式传输" : ""),
         401: "密钥无效",
         403: "当前密钥无权使用该模型",
         404: "请核对 API 地址和模型 ID",
         429: "请求过快或余额不足",
+        408: "服务等待请求超时",
+        504: "网关等待模型回复超时，请分段生成或降低思考强度",
+        524: "网关等待模型回复超时，请分段生成或降低思考强度",
       };
       throw Error(
         "模型服务 " +
@@ -285,19 +305,7 @@ async function ask(app, config, messages, signal, request) {
           "。",
       );
     }
-    let choice;
-    try {
-      choice = response.json.choices[0];
-    } catch {
-      throw Error("服务返回格式不兼容，请检查地址是否为聊天 API。");
-    }
-    if (
-      !choice ||
-      ["length", "content_filter"].includes(choice.finish_reason) ||
-      choice.message?.refusal
-    )
-      throw Error("模型没有完整返回结果，已停止。");
-    return parseAnswer(choice.message?.content);
+    return parseAnswer(completion(response));
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", stop);

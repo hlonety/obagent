@@ -428,6 +428,11 @@ class Connect extends Modal {
       picker.hidden = true;
       setButtonVisual(fetchButton, "refresh-cw", "获取可用模型");
     };
+    const streaming = el(root, "label", "vm-choice vm-stream");
+    const stream = el(streaming, "input");
+    stream.type = "checkbox";
+    stream.checked = current?.stream !== false;
+    el(streaming, "span", "", "流式传输（服务不兼容时可关闭）");
     el(
       root,
       "p",
@@ -449,6 +454,7 @@ class Connect extends Modal {
         name.value,
         current?.id,
         catalog,
+        stream.checked,
       );
       current = c;
       select.disabled = true;
@@ -1271,15 +1277,30 @@ class Assistant extends ItemView {
         ]);
         if (destination !== this.destination) this.messages = [];
         this.destination = destination;
+        let round = 0;
         const answer = await runAgent({
           input: text,
           current,
           history: this.messages,
           signal,
           runner,
-          request: (messages, s) => {
-            setStatus("等待模型…");
-            return askConnected(this.app, config, messages, s);
+          request: async (messages, s) => {
+            const started = Date.now();
+            round++;
+            const step = "第 " + round + " 次请求";
+            const elapsed = () => Math.floor((Date.now() - started) / 1000);
+            const update = () =>
+              setStatus(step + " · 等待模型 " + elapsed() + " 秒");
+            update();
+            const timer = setInterval(update, 1000);
+            try {
+              return await askConnected(this.app, config, messages, s);
+            } catch (e) {
+              if (s.aborted) throw e;
+              throw Error(step + "（" + elapsed() + " 秒）" + e.message);
+            } finally {
+              clearInterval(timer);
+            }
           },
           report: (s) => this.line(s, "vm-step"),
         });

@@ -1,5 +1,6 @@
 "use strict";
 
+const { transportError } = require("./completion");
 const { catalogLevels } = require("./reasoning");
 
 function failure(status, code) {
@@ -40,7 +41,7 @@ async function send(token, request, signal, body) {
       signal?.addEventListener("abort", cancel, { once: true });
       timer = setTimeout(
         () => reject(Error("ChatGPT 请求超时，请稍后再试。")),
-        120000,
+        body ? 300000 : 120000,
       );
     });
     const http = Promise.resolve()
@@ -62,6 +63,7 @@ async function send(token, request, signal, body) {
       )
       .catch((e) => {
         if (Number.isInteger(e?.status)) throw failure(e.status);
+        if (body) throw transportError(e);
         throw Error("无法连接 ChatGPT，请检查网络。");
       });
     const response = await Promise.race([http, timeout]);
