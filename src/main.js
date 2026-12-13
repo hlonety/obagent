@@ -24,6 +24,7 @@ const { createRunner, runAgent, pages } = require("./agent");
 const { renderStyle } = require("./appearance");
 const { providers: presetsAPI, providerFor, custom } = require("./providers");
 const chatgpt = require("./chatgpt");
+const { messageReader, replyStream } = require("./reply");
 
 function askConnected(app, config, messages, signal, report) {
   if (config.kind === "chatgpt")
@@ -779,6 +780,82 @@ class Settings extends PluginSettingTab {
   }
 }
 
+function turnProgress(log, local) {
+  const card = el(log, "details", "vm-turn");
+  const head = el(card, "summary", "");
+  const icon = el(head, "span", "vm-pulse");
+  const phase = el(
+    head,
+    "span",
+    "vm-turn-phase",
+    local ? "正在检查" : "等待响应",
+  );
+  const time = el(head, "span", "vm-turn-time", "0 秒");
+  setIcon(el(head, "span", "vm-turn-chevron"), "chevron-down");
+  const list = el(card, "div", "vm-turn-list");
+  const started = Date.now();
+  const tick = () => {
+    time.textContent = Math.floor((Date.now() - started) / 1000) + " 秒";
+  };
+  const clock = setInterval(tick, 1000);
+  let round = 0,
+    requestTitle,
+    thought,
+    steps = 0,
+    latest = "";
+  const status = (text) => {
+    if (phase.textContent !== text) phase.textContent = text;
+  };
+  function entry(cls, text) {
+    const follow =
+      card.open && list.scrollHeight - list.clientHeight - list.scrollTop < 24;
+    const node = el(list, "div", cls, text);
+    if (follow) list.scrollTop = list.scrollHeight;
+    return node;
+  }
+  function step(text) {
+    steps++;
+    latest = text;
+    entry("vm-turn-step", text);
+    status(text);
+  }
+  function begin() {
+    round++;
+    thought = null;
+    const label = "第 " + round + " 次请求";
+    requestTitle = entry("vm-turn-request", label);
+    status(latest ? latest + " · 等待响应" : "等待响应");
+    return label;
+  }
+  function note(type, text) {
+    const label = type === "summary" ? "思考摘要" : "思考过程";
+    if (!thought) {
+      requestTitle.textContent += " · " + label;
+      thought = entry("vm-turn-thought", "");
+    }
+    status(type === "summary" ? "正在接收摘要" : "正在思考");
+    const follow =
+      card.open && list.scrollHeight - list.clientHeight - list.scrollTop < 24;
+    if (!thought.firstChild) thought.textContent = text;
+    else thought.firstChild.appendData(text);
+    if (follow) list.scrollTop = list.scrollHeight;
+  }
+  function finish(outcome, count) {
+    clearInterval(clock);
+    tick();
+    card.open = false;
+    icon.className = "vm-turn-result";
+    setIcon(icon, outcome === "已完成" ? "check" : "circle-alert");
+    const changes = count ? " · " + count + " 处改动" : "";
+    status(outcome + (steps ? " · " + steps + " 步" : "") + changes);
+    entry(
+      "vm-turn-step",
+      count ? "已完成 " + count + " 步改动，可从顶部撤销" : "本次没有执行写入",
+    );
+  }
+  return { list, status, step, begin, note, finish };
+}
+
 class Assistant extends ItemView {
   constructor(leaf, plugin) {
     super(leaf);
@@ -1054,18 +1131,18 @@ class Assistant extends ItemView {
     } else if (cls === "vm-error") {
       setIcon(el(node, "span", "vm-error-icon"), "alert-circle");
       el(node, "span", "vm-error-text", message);
-    } else if (cls.split(" ").includes("is-live")) {
-      el(node, "span", "vm-pulse");
-      node._textEl = el(node, "span", "vm-status-text", message);
     } else if (message) {
       node.textContent = message;
     }
     this.log.scrollTop = this.log.scrollHeight;
     return node;
   }
-  reply(message, page = null) {
-    const block = el(this.log, "div", "vm-reply-block");
-    el(block, "div", "vm-reply", message);
+  reply(message, page = null, existing = null) {
+    const follow =
+      !existing ||
+      this.log.scrollHeight - this.log.clientHeight - this.log.scrollTop < 40;
+    const block = existing || el(this.log, "div", "vm-reply-block");
+    if (!existing) el(block, "div", "vm-reply", message);
     const tools = el(block, "div", "vm-row vm-reply-tools");
     const copy = button(
       tools,
@@ -1103,10 +1180,10 @@ class Assistant extends ItemView {
       );
       setButtonVisual(openPage, "external-link", "打开「" + pages[page] + "」");
     }
-    this.log.scrollTop = this.log.scrollHeight;
+    if (follow) this.log.scrollTop = this.log.scrollHeight;
     return block;
   }
-  confirm(change, signal, config) {
+  confirm(change, signal, config, archive) {
     if (signal.aborted) throw Error("已停止。");
     return new Promise((resolve, reject) => {
       const meta = reviewMeta(change);
@@ -1145,6 +1222,7 @@ class Assistant extends ItemView {
         const details = el(card, "details", "vm-review-details");
         el(details, "summary", "", "查看变更详情");
         details.appendChild(preview);
+        archive?.appendChild(card);
         if (ok) resolve();
         else
           reject(
@@ -1236,14 +1314,10 @@ class Assistant extends ItemView {
     this.log.querySelector(".vm-home")?.remove();
     this.line(text, "vm-user");
     p.refresh();
-    const status = this.line(
-      local ? "正在检查…" : "等待模型…",
-      "vm-status is-live",
-    );
-    const setStatus = (msg) => {
-      if (status._textEl) status._textEl.textContent = msg;
-      else status.textContent = msg;
-    };
+    const turn = turnProgress(this.log, local);
+    const stream = replyStream(this.log, signal);
+    this.log.scrollTop = this.log.scrollHeight;
+    let outcome = "已完成";
     const config = local ? null : connection(this.app);
     const runner = createRunner({
       app: this.app,
@@ -1252,7 +1326,7 @@ class Assistant extends ItemView {
       style: p.style,
       signal,
       undoStack: p.stack,
-      report: (s) => this.line(s, "vm-step"),
+      report: turn.step,
       confirm: async (change) => {
         if (
           change.risk === "read" &&
@@ -1265,9 +1339,9 @@ class Assistant extends ItemView {
           )
         )
           return;
-        setStatus("等待你的批准");
-        await this.confirm(change, signal, config);
-        setStatus("正在执行…");
+        turn.status("等待你的批准");
+        await this.confirm(change, signal, config, turn.list);
+        turn.status("正在执行");
       },
     });
     try {
@@ -1288,7 +1362,6 @@ class Assistant extends ItemView {
         ]);
         if (destination !== this.destination) this.messages = [];
         this.destination = destination;
-        let round = 0;
         const answer = await runAgent({
           input: text,
           current,
@@ -1297,84 +1370,48 @@ class Assistant extends ItemView {
           runner,
           request: async (messages, s) => {
             const started = Date.now();
-            round++;
-            const step = "第 " + round + " 次请求";
-            const elapsed = () => Math.floor((Date.now() - started) / 1000);
-            this.log.appendChild(status);
-            this.log.scrollTop = this.log.scrollHeight;
-            let phase = "等待响应";
-            let panel, title, body, label;
-            let complete = false;
-            const update = () =>
-              setStatus(step + " · " + elapsed() + " 秒 · " + phase);
-            const report = (type, text) => {
+            const step = turn.begin();
+            const read = messageReader();
+            const report = (type, part) => {
               if (s.aborted) return;
               if (type === "answer") {
-                if (phase !== "正在接收回复") {
-                  phase = "正在接收回复";
-                  update();
-                }
-                return;
-              }
-              if (!panel) {
-                label = type === "summary" ? "思考摘要" : "思考过程";
-                panel = el(this.log, "details", "vm-thought");
-                this.log.insertBefore(panel, status);
-                title = el(panel, "summary", "", step + " · " + label);
-                body = el(panel, "div", "vm-thought-text");
-                phase = "正在接收" + label;
-                update();
-                this.log.scrollTop = this.log.scrollHeight;
-              }
-              const atEnd =
-                panel.open &&
-                body.scrollHeight - body.clientHeight - body.scrollTop < 16;
-              if (!body.firstChild) body.textContent = text;
-              else body.firstChild.appendData(text);
-              if (atEnd) body.scrollTop = body.scrollHeight;
+                turn.status("正在接收回复");
+                stream.push(read(part));
+              } else turn.note(type, part);
             };
-            update();
-            const timer = setInterval(update, 1000);
             try {
-              const result = await askConnected(
+              const action = await askConnected(
                 this.app,
                 config,
                 messages,
                 s,
                 report,
               );
-              complete = true;
-              return result;
+              if (action.tool !== "finish") stream.discard();
+              return action;
             } catch (e) {
               if (s.aborted) throw e;
-              throw Error(step + "（" + elapsed() + " 秒）" + e.message);
-            } finally {
-              clearInterval(timer);
-              if (panel) {
-                panel.open = false;
-                if (!complete) title.textContent += "（已中断）";
-              }
+              const elapsed = Math.floor((Date.now() - started) / 1000);
+              throw Error(step + "（" + elapsed + " 秒）" + e.message);
             }
           },
-          report: (s) => this.line(s, "vm-step"),
+          report: turn.step,
         });
         this.messages.push(
           { role: "user", content: text },
           { role: "assistant", content: answer.text },
         );
         this.messages = this.messages.slice(-6);
-        this.reply(answer.text, answer.page);
+        turn.status("已接收 · 正在显示");
+        const block = await stream.finish(answer.text);
+        this.reply(answer.text, answer.page, block);
       }
     } catch (e) {
-      this.line(e.message, "vm-error");
+      stream.discard();
+      outcome = signal.aborted || e.declined ? "已停止" : "未完成";
+      if (outcome === "未完成") this.line(e.message, "vm-error");
     } finally {
-      status.remove();
-      this.line(
-        runner.count
-          ? "本次已完成 " + runner.count + " 步改动 · 可用顶部箭头撤销"
-          : "本次没有执行写入",
-        "vm-status vm-summary",
-      );
+      turn.finish(outcome, runner.count);
       this.controller = null;
       p.busy = false;
       p.refresh();

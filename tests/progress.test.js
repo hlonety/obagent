@@ -60,7 +60,10 @@ test("live UTF-8 chunks arrive before the final answer and do not duplicate when
   assert.deepEqual(events, [["thought", "示例文字"]]);
   deliver();
   assert.equal(completion(await result, report), "answer");
-  assert.deepEqual(events, [["thought", "示例文字"], ["answer"]]);
+  assert.deepEqual(events, [
+    ["thought", "示例文字"],
+    ["answer", "answer"],
+  ]);
 });
 
 test("unsupported browser streams use Obsidian once, including buffered thought text", async () => {
@@ -81,7 +84,10 @@ test("unsupported browser streams use Obsidian once, including buffered thought 
   );
   assert.equal(requests, 1);
   assert.equal(completion(data, report), "answer");
-  assert.deepEqual(seen, [["thought", "示例文字"], ["answer"]]);
+  assert.deepEqual(seen, [
+    ["thought", "示例文字"],
+    ["answer", "answer"],
+  ]);
 });
 
 test("a failed direct POST never gets replayed through the fallback", async () => {

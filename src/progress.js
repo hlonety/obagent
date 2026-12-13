@@ -16,7 +16,8 @@ function reportThought(message, report) {
 function progressEvent(event, report) {
   const delta = event?.choices?.[0]?.delta;
   reportThought(delta, report);
-  if (delta?.content) report("answer");
+  if (typeof delta?.content === "string" && delta.content)
+    report("answer", delta.content);
 }
 
 // The WebView may not allow a direct cross-origin stream. Check without

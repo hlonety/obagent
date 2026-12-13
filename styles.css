@@ -590,22 +590,6 @@
   font-size: 13px;
 }
 
-.vm-shell .vm-status {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.55;
-  margin: 8px 0 12px;
-}
-
-.vm-shell .vm-status.vm-summary {
-  padding-top: 6px;
-  border-top: 1px dashed var(--background-modifier-border);
-  font-size: 11.5px;
-}
-
 .vm-shell .vm-pulse {
   width: 7px;
   height: 7px;
@@ -1495,7 +1479,7 @@ body:not(.is-mobile) .vm-shell .vm-foot {
   margin-left: auto;
 }
 
-.vm-shell .vm-thought {
+.vm-shell .vm-turn {
   margin: 8px 0;
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--vm-radius-md);
@@ -1503,22 +1487,72 @@ body:not(.is-mobile) .vm-shell .vm-foot {
   font-size: 12.5px;
   color: var(--text-muted);
 }
-.vm-shell .vm-thought > summary {
+.vm-shell .vm-turn > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 10px 12px;
   cursor: pointer;
+  list-style: none;
+}
+.vm-shell .vm-turn > summary::-webkit-details-marker {
+  display: none;
+}
+.vm-shell .vm-turn-phase {
   color: var(--vm-accent-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 500;
 }
-.vm-shell .vm-thought > summary::marker {
-  color: var(--vm-accent);
+.vm-shell .vm-turn-time {
+  margin-left: auto;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
 }
-.vm-shell .vm-thought-text {
-  padding: 0 12px 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: min(32vh, 300px);
+.vm-shell .vm-turn-chevron,
+.vm-shell .vm-turn-result {
+  display: flex;
+  color: var(--vm-accent-strong);
+}
+.vm-shell .vm-turn svg {
+  width: 14px;
+  height: 14px;
+}
+.vm-shell .vm-turn[open] .vm-turn-chevron {
+  transform: rotate(180deg);
+}
+.vm-shell .vm-turn-list {
+  border-top: 1px solid var(--background-modifier-border);
+  padding: 0 12px 10px;
   overflow-y: auto;
-  line-height: 1.65;
+  max-height: min(40vh, 360px);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
+}
+.vm-shell .vm-turn-request {
+  margin: 10px 0 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.vm-shell .vm-turn-thought {
+  white-space: pre-wrap;
+  border-left: 2px solid var(--vm-border-accent);
+  padding-left: 9px;
+}
+.vm-shell .vm-turn-step {
+  margin-top: 6px;
+  color: var(--vm-accent-strong);
+}
+.vm-shell .vm-reply-block.is-streaming .vm-reply::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  vertical-align: -0.12em;
+  margin-left: 3px;
+  background: var(--vm-accent);
 }
