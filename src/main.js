@@ -727,11 +727,20 @@ class Connect extends Modal {
   }
 }
 
+function showVersion(parent, plugin) {
+  const version = plugin.manifest.version;
+  const label = el(parent, "span", "vm-version", "v" + version);
+  label.setAttribute("aria-label", "当前版本 " + version);
+}
+
 class Settings extends PluginSettingTab {
   display() {
     const root = this.containerEl;
     root.replaceChildren();
     root.classList.add("vm-settings");
+    const header = el(root, "div", "vm-row vm-settings-header");
+    el(header, "strong", "", this.plugin.manifest.name);
+    showVersion(header, this.plugin);
     const card = el(root, "div", "vm-settings-card");
     el(card, "h3", "", "模型供应商");
     providerList(card, this.plugin, () => this.display());
@@ -802,7 +811,9 @@ class Assistant extends ItemView {
     const bar = el(root, "div", "vm-row vm-header");
     const brandWrap = el(bar, "div", "vm-brand-wrap");
     setIcon(el(brandWrap, "span", "vm-brand-icon"), "sparkles");
-    el(brandWrap, "strong", "vm-brand", "obagent");
+    const brand = el(brandWrap, "div", "vm-brand-text");
+    el(brand, "strong", "vm-brand", this.plugin.manifest.name);
+    showVersion(brand, this.plugin);
 
     this.connect = el(bar, "div", "vm-connect-btn");
     el(this.connect, "span", "vm-dot");
