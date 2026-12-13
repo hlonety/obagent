@@ -1,10 +1,5 @@
 "use strict";
-const {
-  ItemView,
-  MarkdownRenderer,
-  Notice,
-  setIcon,
-} = require("obsidian");
+const { ItemView, MarkdownRenderer, Notice, setIcon } = require("obsidian");
 const {
   connection,
   providers,
@@ -27,6 +22,7 @@ const {
   reviewMeta,
   renderPreview,
 } = require("./ui-dom");
+const { SkillPicker } = require("./ui-skills");
 const { turnProgress } = require("./ui-turn");
 const { Providers, Connect } = require("./ui-connect");
 
@@ -106,9 +102,7 @@ class Assistant extends ItemView {
   }
   currentDestination() {
     const config = connection(this.app);
-    return config
-      ? JSON.stringify([config.id, config.url, config.model])
-      : "";
+    return config ? JSON.stringify([config.id, config.url, config.model]) : "";
   }
   persistSession() {
     saveSession(this.app, {
@@ -234,6 +228,18 @@ class Assistant extends ItemView {
     setIcon(el(this.target, "span", "vm-target-icon"), "file-text");
     this.targetText = el(this.target, "span", "vm-target-text");
 
+    this.skillButton = button(
+      targetBar,
+      "Skill",
+      () => {
+        new SkillPicker(this.app, this.skill, (skill) =>
+          this.selectSkill(skill),
+        ).open();
+      },
+      "vm-skill-button",
+    );
+
+    this.selectSkill(null);
     const composer = el(foot, "div", "vm-composer");
     this.input = el(composer, "textarea", "vm-input");
     this.input.rows = 1;
@@ -325,8 +331,17 @@ class Assistant extends ItemView {
     }
     this.refresh();
   }
+  selectSkill(skill) {
+    this.skill = skill;
+    this.skillButton.textContent = skill ? "◆ " + skill.name : "Skill ＋";
+    this.skillButton.title = skill
+      ? skill.name + " · 点击更换或取消"
+      : "选择本轮 Skill";
+    this.skillButton.classList.toggle("is-active", !!skill);
+  }
   welcome(clearSaved = true) {
     if (this.controller) return;
+    this.selectSkill(null);
     this.messages = [];
     this.entries = [];
     if (clearSaved) clearSession(this.app);
@@ -427,6 +442,7 @@ class Assistant extends ItemView {
     this.undoBadge.textContent = stackCount > 99 ? "99+" : String(stackCount);
     this.undoBadge.hidden = stackCount === 0;
 
+    this.skillButton.disabled = this.plugin.busy;
     this.mode.disabled = this.reset.disabled = !!this.controller;
 
     const running = Boolean(this.controller);
@@ -455,7 +471,7 @@ class Assistant extends ItemView {
     this.log.scrollTop = this.log.scrollHeight;
     return node;
   }
-  errorCard(message, { retryText = "", canRetry = false } = {}) {
+  errorCard(message, { skill, retryText = "", canRetry = false } = {}) {
     const card = el(this.log, "div", "vm-error");
     setIcon(el(card, "span", "vm-error-icon"), "alert-circle");
     const body = el(card, "div", "vm-error-body");
@@ -469,7 +485,7 @@ class Assistant extends ItemView {
           () => {
             if (this.plugin.busy) return;
             actions.remove();
-            void this.start(retryText);
+            void this.start(retryText, null, skill);
           },
           "vm-reply-action vm-retry-btn",
         );
@@ -479,6 +495,7 @@ class Assistant extends ItemView {
         actions,
         "填回输入框",
         () => {
+          this.selectSkill(skill);
           this.input.value = retryText;
           this.resizeInput();
           this.input.focus();
@@ -498,7 +515,10 @@ class Assistant extends ItemView {
     const body =
       existing?.querySelector(".vm-reply") || el(block, "div", "vm-reply");
     const sourcePath =
-      options.sourcePath ?? this.pinned?.path ?? this.plugin.current?.path ?? "";
+      options.sourcePath ??
+      this.pinned?.path ??
+      this.plugin.current?.path ??
+      "";
     this.renderReplyBody(body, message, sourcePath);
     const tools = el(block, "div", "vm-row vm-reply-tools");
     const copy = button(
@@ -663,9 +683,11 @@ class Assistant extends ItemView {
     if (this.plugin.busy) return;
     this.input.value = "";
     this.resizeInput();
-    void this.start(text);
+    const skill = this.skill;
+    this.selectSkill(null);
+    void this.start(text, null, skill);
   }
-  async start(text, local) {
+  async start(text, local, skill) {
     const p = this.plugin;
     if (p.busy) {
       new Notice("请先完成正在进行的任务。");
@@ -677,11 +699,12 @@ class Assistant extends ItemView {
     const current = p.current;
     this.pinned = current;
     this.log.querySelector(".vm-home")?.remove();
-    this.line(text, "vm-user");
+    const display = skill ? "◆ " + skill.name + "\n" + text : text;
+    this.line(display, "vm-user");
     if (!local) {
       const last = this.entries.at(-1);
-      if (last?.role !== "user" || last?.text !== text) {
-        this.entries.push({ role: "user", text });
+      if (last?.role !== "user" || last?.text !== display) {
+        this.entries.push({ role: "user", text: display });
         this.persistSession();
       }
     }
@@ -741,6 +764,7 @@ class Assistant extends ItemView {
         this.destination = destination;
         const answer = await runAgent({
           input: text,
+          skill,
           current,
           history: this.messages,
           signal,
@@ -793,6 +817,7 @@ class Assistant extends ItemView {
       turn.finish(outcome, runner.count);
       if (outcome === "未完成") {
         this.errorCard(failureMessage, {
+          skill,
           retryText: local ? "" : text,
           canRetry: !local && runner.count === 0,
         });
@@ -802,6 +827,7 @@ class Assistant extends ItemView {
           bar,
           "将刚才的问题填回输入框",
           () => {
+            this.selectSkill(skill);
             this.input.value = text;
             this.resizeInput();
             this.input.focus();

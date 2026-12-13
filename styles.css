@@ -1863,3 +1863,43 @@ body:not(.is-mobile) .vm-shell .vm-foot {
   margin-left: 3px;
   background: var(--vm-accent);
 }
+
+.vm-shell .vm-target-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.vm-shell .vm-target { min-width: 0; }
+.vm-shell button.vm-skill-button {
+  flex: none;
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.vm-shell button.vm-skill-button.is-active {
+  background: var(--vm-tint);
+  color: var(--vm-accent-strong);
+}
+select.vm-skill-select { width: 100%; }
+.vm-skill-preview {
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--background-secondary);
+  border-radius: 8px;
+  max-height: 35vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-ui-small);
+}
+.vm-skill-preview ~ .vm-row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}

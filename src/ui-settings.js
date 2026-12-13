@@ -2,6 +2,7 @@
 const { Notice, PluginSettingTab, setIcon } = require("obsidian");
 const { listBackups, clearBackups } = require("./notes");
 const { el, button, showVersion } = require("./ui-dom");
+const { createExample } = require("./skills");
 const { providerList } = require("./ui-connect");
 
 class Settings extends PluginSettingTab {
@@ -15,6 +16,26 @@ class Settings extends PluginSettingTab {
     const card = el(root, "div", "vm-settings-card");
     el(card, "h3", "", "模型供应商");
     providerList(card, this.plugin, () => this.display());
+
+    const skills = el(root, "div", "vm-settings-card");
+    el(skills, "h3", "", "技能 · Skills");
+    el(
+      skills,
+      "p",
+      "vm-sub",
+      "在库中添加 obagent-skills/技能名/SKILL.md，或创建示例后编辑。点聊天输入框上方的 Skill 即可预览和选用。",
+    );
+    const example = button(skills, "创建学习卡片示例", async () => {
+      example.disabled = true;
+      try {
+        const file = await createExample(this.app.vault);
+        new Notice("已创建 " + file.path);
+      } catch (e) {
+        new Notice(e.message);
+      } finally {
+        example.disabled = false;
+      }
+    });
 
     const notes = el(root, "div", "vm-settings-notes");
     const backupNote = el(notes, "div", "vm-settings-note");
