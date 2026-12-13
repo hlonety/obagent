@@ -1,5 +1,6 @@
 "use strict";
 
+const { preferences, parameters } = require("./reasoning");
 const auth = require("./chatgpt-auth");
 const { listChatGPT, askChatGPT } = require("./chatgpt-api");
 const {
@@ -187,7 +188,7 @@ function catalog(app, id, request, signal) {
     listChatGPT(token, request, signal),
   );
 }
-function selectAccount(app, id, selection) {
+function selectAccount(app, id, selection, catalog) {
   const record = store(app).get(id);
   const models = [
     ...new Set(Array.isArray(selection) ? selection : [selection]),
@@ -204,6 +205,7 @@ function selectAccount(app, id, selection) {
       models,
       name: "ChatGPT 订阅 · " + id.slice(-6),
       model: models.includes(prev?.model) ? prev.model : models[0],
+      reasoning: preferences(prev, models, catalog),
       allowReads: prev?.allowReads === true,
     },
     ...entries.filter((p) => p.id !== id),
@@ -212,7 +214,14 @@ function selectAccount(app, id, selection) {
 async function respond(app, c, messages, signal, request) {
   if (c.url !== endpoint) throw Error("ChatGPT 地址无效，请重新授权。");
   const text = await authorized(app, c.id, request, (token) =>
-    askChatGPT(token, c.model, messages, request, signal),
+    askChatGPT(
+      token,
+      c.model,
+      messages,
+      request,
+      signal,
+      parameters(c).reasoning,
+    ),
   );
   return parseAnswer(text);
 }

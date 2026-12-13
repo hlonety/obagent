@@ -17,7 +17,8 @@ const {
   selectModel,
   removeProvider,
   setReadAccess,
-  listModels,
+  modelCatalog,
+  setEffort,
 } = require("./model");
 const { createRunner, runAgent, pages } = require("./agent");
 const { renderStyle } = require("./appearance");
@@ -39,6 +40,7 @@ function openBrowser(url) {
 
 const { followKeyboard } = require("./keyboard");
 
+const { profile, effort, labels } = require("./reasoning");
 const VIEW = "vaultmind-assistant-chat";
 const MODES = [
   ["ask", "请求批准"],
@@ -348,6 +350,7 @@ class Connect extends Modal {
       if (state) info.dataset.state = state;
       else delete info.dataset.state;
     };
+    let catalog = [];
     const fetchButton = button(
       modelHead,
       "获取可用模型",
@@ -357,7 +360,7 @@ class Connect extends Modal {
         const target = url.value;
         try {
           const token = key.value;
-          const ids = await listModels(
+          const items = await modelCatalog(
             this.app,
             target,
             token,
@@ -368,7 +371,8 @@ class Connect extends Modal {
           if (url.value !== target || signal.aborted) return;
           picker.replaceChildren();
           const selected = new Set(modelIds());
-          for (const id of ids) {
+          catalog = items;
+          for (const { id } of items) {
             const label = el(picker, "label", "vm-choice");
             const check = el(label, "input");
             check.type = "checkbox";
@@ -414,6 +418,7 @@ class Connect extends Modal {
     model.autocapitalize = "none";
     modelBlock.insertBefore(model, picker);
     url.oninput = key.oninput = (event) => {
+      catalog = [];
       if (event.target === url) {
         key.value = "";
         key.placeholder = "请填写当前地址的密钥";
@@ -443,6 +448,7 @@ class Connect extends Modal {
         key.value,
         name.value,
         current?.id,
+        catalog,
       );
       current = c;
       select.disabled = true;
@@ -575,13 +581,14 @@ class Connect extends Modal {
     );
     revoke.hidden = true;
     const actions = el(root, "div", "vm-row vm-modal-actions");
+    let catalog = [];
     const use = button(
       actions,
       "保存所选模型",
       () => {
         try {
           if (this.plugin.busy) throw Error("请先完成正在进行的任务。");
-          chatgpt.selectAccount(this.app, user.value, selected());
+          chatgpt.selectAccount(this.app, user.value, selected(), catalog);
           this.changed();
           this.close();
         } catch (e) {
@@ -631,6 +638,7 @@ class Connect extends Modal {
       tell("正在获取你可用的 ChatGPT 模型…");
       const items = await chatgpt.catalog(this.app, id, requestUrl, signal);
       if (signal.aborted) return;
+      catalog = items;
       const saved = providers(this.app).find((p) => p.id === id);
       for (const item of items) {
         const label = el(models, "label", "vm-choice");
@@ -871,6 +879,14 @@ class Assistant extends ItemView {
         ([m]) => m === this.app.loadLocalStorage("vaultmind.mode"),
       )?.[0] || "ask";
     setIcon(el(selectWrap, "span", "vm-mode-chevron"), "chevron-down");
+    this.thinking = el(modeWrap, "div", "vm-mode-select-wrap vm-thinking");
+    this.level = el(this.thinking, "select", "vm-mode");
+    this.level.setAttribute("aria-label", "思考强度");
+    setIcon(el(this.thinking, "span", "vm-mode-chevron"), "chevron-down");
+    this.level.onchange = () => {
+      if (!this.plugin.busy) setEffort(this.app, this.level.value);
+      this.plugin.refresh();
+    };
     this.hint = el(modeWrap, "span", "vm-sub vm-hint");
     this.mode.onchange = () => {
       this.app.saveLocalStorage("vaultmind.mode", this.mode.value);
@@ -973,7 +989,19 @@ class Assistant extends ItemView {
     if (config) el(list, "option", "", "管理供应商").value = "manage";
     el(list, "option", "", "添加供应商").value = "add";
 
+    const { levels } = profile(config);
+    this.thinking.hidden = !levels.length;
+    this.level.disabled = this.plugin.busy;
+    this.level.replaceChildren();
+    el(this.level, "option", "", "思考·默认").value = "";
+    for (const value of levels)
+      el(this.level, "option", "", "思考·" + labels[value]).value = value;
+    this.level.value = effort(config);
+    this.level.title = this.level.value
+      ? "思考强度 · " + labels[this.level.value]
+      : "由供应商决定思考强度";
     this.hint.textContent = hints[this.mode.value];
+    this.mode.title = this.hint.textContent;
 
     const activePath = this.controller
       ? this.pinned?.path

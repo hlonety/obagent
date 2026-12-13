@@ -1442,3 +1442,28 @@ body:not(.is-mobile) .vm-shell .vm-foot {
 .is-mobile .vm-shell.vm-typing textarea.vm-input {
   max-height: min(120px, 16vh);
 }
+
+.vm-shell .vm-thinking[hidden] {
+  display: none;
+}
+.vm-shell .vm-controls {
+  flex-wrap: wrap;
+}
+.vm-shell .vm-mode-wrap {
+  flex-wrap: wrap;
+}
+.vm-shell .vm-thinking:not([hidden]) + .vm-hint {
+  flex-basis: 100%;
+}
+.vm-shell .vm-mode-wrap:has(.vm-thinking:not([hidden])) {
+  flex: 1 1 178px;
+}
+.vm-shell .vm-controls:has(.vm-thinking:not([hidden])) {
+  align-items: flex-start;
+}
+.vm-shell .vm-controls:has(.vm-thinking:not([hidden])) .vm-kbd-hint {
+  display: none;
+}
+.vm-shell .vm-controls .vm-send-wrap {
+  margin-left: auto;
+}

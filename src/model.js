@@ -1,6 +1,13 @@
 "use strict";
 
 const { providerFor, custom } = require("./providers");
+const {
+  profile,
+  catalogLevels,
+  preferences,
+  parameters,
+  effort,
+} = require("./reasoning");
 const configKey = "vaultmind.connection.v1";
 
 function endpoint(raw) {
@@ -69,6 +76,17 @@ function selectModel(app, id, model) {
   ]);
 }
 
+function setEffort(app, value) {
+  const [config, ...rest] = providers(app);
+  if (!config || (value && !profile(config).levels.includes(value)))
+    throw Error("当前模型不支持该思考强度。");
+  const reasoning = {
+    ...config.reasoning,
+    [config.model]: { ...config.reasoning?.[config.model], value },
+  };
+  storeProviders(app, [{ ...config, reasoning }, ...rest]);
+}
+
 function removeProvider(app, id) {
   storeProviders(
     app,
@@ -107,7 +125,7 @@ function resolveKey(app, target, key, prev) {
   return key.trim();
 }
 
-async function listModels(app, url, key, request, prev = connection(app)) {
+async function modelCatalog(app, url, key, request, prev = connection(app)) {
   const target = endpoint(url);
   const token = resolveKey(app, target, key, prev);
   let data;
@@ -124,20 +142,31 @@ async function listModels(app, url, key, request, prev = connection(app)) {
   }
   if (!Array.isArray(data))
     throw Error("无法获取列表，请检查密钥或手动填写模型 ID。");
-  const ids = [
-    ...new Set(
-      data
-        .map((m) => m?.id)
-        .filter(
-          (id) => typeof id === "string" && id.length <= 180 && id.trim(),
-        ),
-    ),
-  ].sort();
-  if (!ids.length) throw Error("没有可选模型，请手动填写。");
-  return ids;
+  const models = new Map();
+  for (const item of data) {
+    const id = item?.id;
+    if (typeof id === "string" && id.trim() && id.length <= 180)
+      models.set(id, catalogLevels(item));
+  }
+  if (!models.size) throw Error("没有可选模型，请手动填写。");
+  return [...models.keys()]
+    .sort()
+    .map((id) => ({ id, levels: models.get(id) }));
 }
 
-function saveConnection(app, url, models, key, name = "", previousId = null) {
+async function listModels(...args) {
+  return (await modelCatalog(...args)).map((item) => item.id);
+}
+
+function saveConnection(
+  app,
+  url,
+  models,
+  key,
+  name = "",
+  previousId = null,
+  catalog = [],
+) {
   const target = endpoint(url);
   const entries = providers(app);
   const prev = entries.find((p) => p.id === previousId);
@@ -170,6 +199,7 @@ function saveConnection(app, url, models, key, name = "", previousId = null) {
     models: ids,
     model: ids.includes(prev?.model) ? prev.model : ids[0],
     id,
+    reasoning: preferences(prev?.id === id ? prev : null, ids, catalog),
     allowReads: prev?.id === id && prev.allowReads === true,
   };
   app.secretStorage.setSecret(
@@ -227,6 +257,7 @@ async function ask(app, config, messages, signal, request) {
           headers: { Authorization: "Bearer " + key },
           body: JSON.stringify({
             model: config.model,
+            ...parameters(config),
             stream: false,
             messages,
           }),
@@ -238,7 +269,9 @@ async function ask(app, config, messages, signal, request) {
     const response = await Promise.race([timeout, http]);
     if (response.status < 200 || response.status >= 300) {
       const reasons = {
-        400: "模型或参数不匹配",
+        400: effort(config)
+          ? "模型或参数不匹配，请尝试将思考强度改回默认"
+          : "模型或参数不匹配",
         401: "密钥无效",
         403: "当前密钥无权使用该模型",
         404: "请核对 API 地址和模型 ID",
@@ -283,4 +316,6 @@ module.exports = {
   configKey,
   storeProviders,
   listModels,
+  modelCatalog,
+  setEffort,
 };

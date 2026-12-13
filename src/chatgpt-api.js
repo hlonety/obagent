@@ -1,5 +1,7 @@
 "use strict";
 
+const { catalogLevels } = require("./reasoning");
+
 function failure(status, code) {
   const limits = {
     subscription_sharing_invalid_user: 401,
@@ -94,13 +96,17 @@ async function listChatGPT(token, request, signal) {
       (m) =>
         m?.visibility === "list" && typeof m.slug === "string" && m.slug.trim(),
     )
-    .map((m) => ({
-      id: m.slug,
-      name:
-        typeof m.display_name === "string" && m.display_name.trim()
-          ? m.display_name
-          : m.slug,
-    }));
+    .map((m) => {
+      const levels = catalogLevels(m);
+      return {
+        id: m.slug,
+        ...(levels && { levels }),
+        name:
+          typeof m.display_name === "string" && m.display_name.trim()
+            ? m.display_name
+            : m.slug,
+      };
+    });
   if (!items.length) throw Error("此 ChatGPT 账号没有可选模型。");
   return items;
 }
@@ -168,13 +174,14 @@ function readStream(text) {
   throw Error("ChatGPT 回复中断，未收到完成事件。");
 }
 
-async function askChatGPT(token, model, messages, request, signal) {
+async function askChatGPT(token, model, messages, request, signal, reasoning) {
   if (typeof model !== "string" || !model.trim())
     throw Error("请选择 ChatGPT 模型。");
   const input = messages.map(({ role, content }) => ({ role, content }));
   const response = await send(token, request, signal, {
     model,
     input,
+    ...(reasoning && { reasoning }),
     store: false,
     stream: true,
   });
