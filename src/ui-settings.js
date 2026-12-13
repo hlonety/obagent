@@ -4,6 +4,15 @@ const { listBackups, clearBackups } = require("./notes");
 const { el, button, showVersion } = require("./ui-dom");
 const { automatic, autoKey, trusted } = require("./skill-runtime");
 const { builtins, files, createExample } = require("./skills");
+const {
+  MEMORY_PATH,
+  excludedFolders,
+  saveExcludedFolders,
+  memoryConfig,
+  readMemory,
+  saveMemory,
+  setMemoryEnabled,
+} = require("./privacy");
 const { providerList } = require("./ui-connect");
 
 class Settings extends PluginSettingTab {
@@ -38,13 +47,14 @@ class Settings extends PluginSettingTab {
     const customFiles = files(this.app.vault);
     const fileMap = new Map(customFiles.map((f) => [f.path, f]));
     const trustedEntries = trusted(this.app).filter((e) => fileMap.has(e.path));
-    const enabledNames = [];
+    const enabledEntries = [];
     let staleCount = 0;
     for (const entry of trustedEntries) {
       const f = fileMap.get(entry.path);
-      if (f.stat?.mtime === entry.mtime) enabledNames.push(entry.name);
+      if (f.stat?.mtime === entry.mtime) enabledEntries.push(entry);
       else staleCount++;
     }
+    const enabledNames = enabledEntries.map((e) => e.name);
     const summaryParts = [
       "内置 " + builtins.length + " 个",
       "库内自定义 " + customFiles.length + " 个",
@@ -60,6 +70,24 @@ class Settings extends PluginSettingTab {
         "）";
     }
     el(skills, "p", "vm-sub vm-skill-summary", summaryText);
+    if (enabledEntries.length) {
+      const chips = el(skills, "div", "vm-row vm-skill-chips");
+      for (const entry of enabledEntries.slice(0, 12)) {
+        button(
+          chips,
+          entry.name,
+          () => {
+            if (this.app.workspace?.openLinkText) {
+              this.app.workspace.openLinkText(entry.path, "", false);
+              new Notice("已打开 " + entry.path);
+            } else {
+              new Notice("技能路径：" + entry.path);
+            }
+          },
+          "vm-skill-chip",
+        );
+      }
+    }
     el(
       skills,
       "p",
@@ -81,6 +109,156 @@ class Settings extends PluginSettingTab {
         } finally {
           example.disabled = false;
         }
+      },
+      "vm-btn-secondary",
+    );
+
+    const memCard = el(root, "div", "vm-settings-card");
+    el(memCard, "h3", "", "库级长期规则");
+    el(
+      memCard,
+      "p",
+      "vm-sub",
+      "保存至 " +
+        MEMORY_PATH +
+        "（限 2000 字符）。开启后每次对话都会附带，用于约定写作风格、标签习惯或格式要求。",
+    );
+    const memToggleLabel = el(memCard, "label", "vm-row vm-skill-toggle");
+    const memToggle = el(memToggleLabel, "input");
+    memToggle.type = "checkbox";
+    memToggle.checked = memoryConfig(this.app).enabled;
+    memToggleLabel.append("每次对话附带库级规则");
+    const memNotice = el(memCard, "div", "vm-settings-warn");
+    memNotice.hidden = true;
+    const memInput = el(memCard, "textarea", "vm-settings-textarea");
+    memInput.rows = 4;
+    memInput.placeholder =
+      "例如：回复默认使用简洁简体中文；整理笔记时标签统一用 #主题/子类；总结先给一句话结论。";
+    const memActions = el(memCard, "div", "vm-row vm-settings-actions");
+    const saveMemBtn = button(
+      memActions,
+      "保存规则",
+      async () => {
+        saveMemBtn.disabled = true;
+        try {
+          const hasText = Boolean(memInput.value.trim());
+          const saved = await saveMemory(
+            this.app,
+            memInput.value,
+            hasText ? memToggle.checked || !memoryConfig(this.app).mtime : false,
+          );
+          memToggle.checked = saved.enabled;
+          memNotice.hidden = true;
+          new Notice(
+            saved.enabled
+              ? "已保存并启用库级规则。"
+              : "已保存库级规则（未启用）。",
+          );
+          this.display();
+        } catch (e) {
+          new Notice(e.message);
+        } finally {
+          saveMemBtn.disabled = false;
+        }
+      },
+      "mod-cta",
+    );
+    const openMemBtn = button(
+      memActions,
+      "打开文件",
+      () => {
+        this.app.workspace?.openLinkText?.(MEMORY_PATH, "", false);
+      },
+      "vm-btn-secondary",
+    );
+    openMemBtn.hidden = true;
+
+    memToggle.onchange = async () => {
+      try {
+        await setMemoryEnabled(this.app, memToggle.checked);
+        memNotice.hidden = true;
+        new Notice(memToggle.checked ? "已开启库级规则。" : "已暂停库级规则。");
+      } catch (e) {
+        memToggle.checked = !memToggle.checked;
+        new Notice(e.message);
+      }
+    };
+    void readMemory(this.app).then((res) => {
+      if (!memInput.isConnected) return;
+      memInput.value = res.text || "";
+      openMemBtn.hidden = !res.exists;
+      const cfg = memoryConfig(this.app);
+      const changed =
+        cfg.enabled &&
+        res.exists &&
+        (Boolean(res.error) ||
+          cfg.mtime !== res.mtime ||
+          (res.hash && cfg.hash && res.hash !== cfg.hash));
+      if (changed) {
+        memNotice.replaceChildren();
+        el(
+          memNotice,
+          "span",
+          "vm-sub",
+          res.error || "MEMORY.md 已在外部修改，确认后才会继续发送给模型。",
+        );
+        if (!res.error) {
+          button(
+            memNotice,
+            "确认新版本",
+            async () => {
+              try {
+                await setMemoryEnabled(this.app, true);
+                memNotice.hidden = true;
+                new Notice("已确认新版库级规则。");
+              } catch (e) {
+                new Notice(e.message);
+              }
+            },
+            "vm-btn-secondary",
+          );
+        }
+        memNotice.hidden = false;
+      }
+    });
+
+    const privCard = el(root, "div", "vm-settings-card");
+    el(privCard, "h3", "", "隐私保护 · 排除目录");
+    el(
+      privCard,
+      "p",
+      "vm-sub",
+      "即便已允许「总是同意读取」，以下目录中的笔记与 Skill 也绝不被搜索、读取或写入（每行一个相对目录名）。",
+    );
+    const currentExcluded = excludedFolders(this.app);
+    const privSummary = el(
+      privCard,
+      "p",
+      "vm-sub vm-skill-summary",
+      currentExcluded.length
+        ? "当前已保护 " + currentExcluded.length + " 个目录"
+        : "当前未设置排除目录",
+    );
+    const privInput = el(privCard, "textarea", "vm-settings-textarea");
+    privInput.rows = 3;
+    privInput.placeholder = "日记/私密\n财务\n个人证件";
+    privInput.value = currentExcluded.join("\n");
+    const privActions = el(privCard, "div", "vm-row vm-settings-actions");
+    button(
+      privActions,
+      "保存排除目录",
+      () => {
+        const saved = saveExcludedFolders(this.app, privInput.value);
+        privInput.value = saved.join("\n");
+        privSummary.textContent = saved.length
+          ? "当前已保护 " + saved.length + " 个目录"
+          : "当前未设置排除目录";
+        this.plugin.refresh();
+        new Notice(
+          saved.length
+            ? "已更新隐私排除目录（共 " + saved.length + " 个）。"
+            : "已清空排除目录。",
+        );
       },
       "vm-btn-secondary",
     );

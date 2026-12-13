@@ -196,6 +196,19 @@ function readStream(text, report) {
   throw Error("ChatGPT 回复中断，未收到完成事件。");
 }
 
+function formatInputContent(content) {
+  if (!Array.isArray(content)) return content;
+  return content
+    .map((part) => {
+      if (part?.type === "text") return { type: "input_text", text: part.text };
+      if (part?.type === "image_url" && part?.image_url?.url) {
+        return { type: "input_image", image_url: part.image_url.url };
+      }
+      return null;
+    })
+    .filter(Boolean);
+}
+
 async function askChatGPT(
   token,
   model,
@@ -207,7 +220,10 @@ async function askChatGPT(
 ) {
   if (typeof model !== "string" || !model.trim())
     throw Error("请选择 ChatGPT 模型。");
-  const input = messages.map(({ role, content }) => ({ role, content }));
+  const input = messages.map(({ role, content }) => ({
+    role,
+    content: formatInputContent(content),
+  }));
   const response = await send(token, request, signal, {
     model,
     input,

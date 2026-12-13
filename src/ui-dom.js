@@ -85,8 +85,37 @@ function splitDiffLeft(left) {
   return [null, left];
 }
 
-function renderPreview(container, text) {
+function renderPreview(container, text, diff) {
   const lines = String(text || "").split(/\r?\n/);
+  if (Array.isArray(diff) && diff.length) {
+    if (lines[0]) el(container, "div", "vm-preview-line vm-preview-lead", lines[0]);
+    for (const section of diff) {
+      if (section.title) el(container, "div", "vm-preview-section", section.title);
+      const block = el(container, "div", "vm-diff-block");
+      for (const row of section.rows || []) {
+        if (row.type === "skip") {
+          el(block, "div", "vm-diff-skip", "⋯ 省略 " + row.count + " 行未改动内容 ⋯");
+          continue;
+        }
+        const line = el(block, "div", "vm-diff-line is-" + row.type);
+        el(
+          line,
+          "span",
+          "vm-diff-gutter",
+          row.type === "add" ? "+" : row.type === "del" ? "−" : " ",
+        );
+        const body = el(line, "span", "vm-diff-text");
+        if (Array.isArray(row.parts) && row.parts.length) {
+          for (const part of row.parts) {
+            el(body, "span", part.changed ? "vm-diff-mark" : "", part.text);
+          }
+        } else {
+          body.textContent = row.text;
+        }
+      }
+    }
+    return;
+  }
   for (const line of lines) {
     if (line === "原文片段" || line === "新稿片段") {
       el(container, "div", "vm-preview-section", line);

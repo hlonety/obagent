@@ -2,6 +2,7 @@
 
 const { builtins, readSkill } = require("./skills");
 const { pathAllowed } = require("./notes");
+const { isExcluded = () => false } = require("./privacy");
 const trustKey = "obagent.skills.trusted.v1";
 const autoKey = "obagent.skills.auto";
 
@@ -57,12 +58,18 @@ async function enableSkill(app, skill, enabled) {
   app.saveLocalStorage(trustKey, entries);
 }
 
-function resources(vault, skill) {
+function resources(app, skill) {
   if (!skill.path) return [];
+  const vault = app.vault || app;
   const prefix = skill.path.slice(0, skill.path.lastIndexOf("/") + 1);
   return vault
     .getMarkdownFiles()
-    .filter((f) => f.path.startsWith(prefix) && pathAllowed(vault, f.path))
+    .filter(
+      (f) =>
+        f.path.startsWith(prefix) &&
+        pathAllowed(vault, f.path) &&
+        !isExcluded(app, f.path),
+    )
     .map((f) => f.path.slice(prefix.length))
     .filter(
       (path) =>
@@ -96,6 +103,7 @@ function skillSession(app, selection, parseYaml, report, confirmSkill) {
       : [
           ...builtins,
           ...trusted(app).filter((item) => {
+            if (isExcluded(app, item.path)) return false;
             const file = vault.getAbstractFileByPath(item.path);
             return file?.path === item.path && file.stat?.mtime === item.mtime;
           }),
@@ -105,8 +113,10 @@ function skillSession(app, selection, parseYaml, report, confirmSkill) {
     description,
   }));
   function activate(skill) {
+    if (skill.path && isExcluded(app, skill.path))
+      throw Error("该 Skill 位于私密排除目录，已禁止使用。");
     if (active.size >= 3) throw Error("本轮最多组合 3 个 Skill。");
-    const paths = resources(vault, skill);
+    const paths = resources(app, skill);
     const result = {
       name: skill.name,
       instructions: skill.body,
@@ -161,6 +171,7 @@ function skillSession(app, selection, parseYaml, report, confirmSkill) {
       throw Error("只能读取已加载 Skill 列出的参考资料。");
     const full =
       item.skill.path.slice(0, item.skill.path.lastIndexOf("/") + 1) + path;
+    if (isExcluded(app, full)) throw Error("该资料位于私密排除目录，已禁止读取。");
     if (used.has(full)) throw Error("已经读取该资料。");
     await confirm({
       risk: "read",

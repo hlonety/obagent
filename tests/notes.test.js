@@ -458,3 +458,116 @@ test("创建技能拦截内置和已有 YAML 重名，普通笔记工具不能�
   const readRes = await tool("read_note", { path: skillPath });
   assert.match(JSON.parse(readRes.result).text, /原有规则/);
 });
+test("隐私排除目录拦截读写搜索移动，支持 read_pdf 分页读取与输出结构化 diff", async () => {
+  const { saveExcludedFolders } = require("../src/privacy");
+  const { app, add, files, tool } = fixture("第一行\n旧句在这里\n第三行");
+  const storage = new Map();
+  app.loadLocalStorage = (k) => storage.get(k);
+  app.saveLocalStorage = (k, v) =>
+    v === null ? storage.delete(k) : storage.set(k, v);
+  saveExcludedFolders(app, ["私密日记", "obagent-skills/秘密"]);
+
+  add("私密日记/今日.md", "秘密内容");
+  add("笔记/公开.md", "公开内容");
+  add("obagent-skills/秘密/SKILL.md", "---\nname: sec\n---\n步骤");
+
+  assert.deepEqual(JSON.parse((await tool("list_notes")).result).paths, [
+    "当前.md",
+    "笔记/公开.md",
+  ]);
+  assert.deepEqual(
+    JSON.parse((await tool("search_notes", { query: "内容" })).result).paths,
+    ["笔记/公开.md"],
+  );
+  assert.deepEqual(JSON.parse((await tool("list_skills")).result).skills, []);
+
+  for (const act of [
+    { tool: "list_notes", path: "私密日记" },
+    { tool: "read_note", path: "私密日记/今日.md" },
+    { tool: "edit_note", path: "私密日记/今日.md", content: "改写" },
+    { tool: "create_note", path: "私密日记/新.md", content: "新" },
+    { tool: "move_note", path: "笔记/公开.md", to: "私密日记/公开.md" },
+    { tool: "add_link", target: "私密日记/今日.md" },
+  ]) {
+    await assert.rejects(tool(act.tool, act), /私密排除目录/);
+  }
+
+  // 结构化 diff 校验
+  const editChange = await tool("replace_text", {
+    find: "旧句",
+    replace: "新句",
+  });
+  assert.ok(Array.isArray(editChange.diff));
+  assert.ok(editChange.diff[0].rows.some((r) => r.type === "del"));
+  assert.ok(editChange.diff[0].rows.some((r) => r.type === "add"));
+
+  // PDF 文字提取（成功分页 + 纯扫描件提示 + 排除目录拦截）
+  const pdfFile = {
+    path: "资料/论文.pdf",
+    extension: "pdf",
+    stat: { size: 1200 },
+  };
+  const emptyPdf = {
+    path: "资料/扫描件.pdf",
+    extension: "pdf",
+    stat: { size: 800 },
+  };
+  const excludedPdf = {
+    path: "私密日记/财务.pdf",
+    extension: "pdf",
+    stat: { size: 500 },
+  };
+  files.set(pdfFile.path, pdfFile);
+  files.set(emptyPdf.path, emptyPdf);
+  files.set(excludedPdf.path, excludedPdf);
+  app.vault.readBinary = async (f) => new Uint8Array(f === pdfFile ? [1] : [0]).buffer;
+
+  let destroyed = false;
+  globalThis.loadPdfJs = async () => ({
+    getDocument: ({ data }) => ({
+      promise: Promise.resolve(
+        data[0] === 1
+          ? {
+              numPages: 10,
+              getPage: async (p) => ({
+                getTextContent: async () => ({
+                  items: [{ str: "PDF第" + p + "页内容", hasEOL: true }],
+                }),
+              }),
+              destroy: async () => {
+                destroyed = true;
+              },
+            }
+          : {
+              numPages: 2,
+              getPage: async () => ({
+                getTextContent: async () => ({ items: [] }),
+              }),
+              destroy: async () => {},
+            },
+      ),
+    }),
+  });
+  try {
+    const pdfRes = JSON.parse(
+      (await tool("read_pdf", { path: "资料/论文.pdf", page: 1 })).result,
+    );
+    assert.equal(pdfRes.fromPage, 1);
+    assert.equal(pdfRes.toPage, 8);
+    assert.equal(pdfRes.nextPage, 9);
+    assert.match(pdfRes.text, /PDF第1页内容/);
+    assert.equal(destroyed, true);
+
+    const scanRes = JSON.parse(
+      (await tool("read_pdf", { path: "资料/扫描件.pdf" })).result,
+    );
+    assert.match(scanRes.text, /纯图片扫描件/);
+
+    await assert.rejects(
+      tool("read_pdf", { path: "私密日记/财务.pdf" }),
+      /私密排除目录/,
+    );
+  } finally {
+    delete globalThis.loadPdfJs;
+  }
+});

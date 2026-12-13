@@ -17,7 +17,19 @@ const { createRunner, runAgent, pages } = require("./agent");
 const { messageReader, replyStream } = require("./reply");
 const { followKeyboard } = require("./keyboard");
 const { profile, effort, labels } = require("./reasoning");
-const { loadSession, saveSession, clearSession } = require("./history");
+const {
+  loadSession,
+  saveSession,
+  clearSession,
+  startNewSession,
+  switchSession,
+  deleteSession,
+  formatSessionMarkdown,
+} = require("./history");
+const { isExcluded, activeMemory } = require("./privacy");
+const { MAX_IMAGES, compressImageFile } = require("./media");
+const { attachSuggest } = require("./ui-suggest");
+const { HistoryModal, SaveNoteModal } = require("./ui-history");
 const {
   askConnected,
   el,
@@ -91,12 +103,40 @@ const EXAMPLES = [
   "搜索标题或正文包含「周计划」的笔记并列出来，先不要改",
 ];
 
+function defaultNoteName(prefix, text = "") {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  const stamp =
+    String(d.getFullYear()) +
+    p(d.getMonth() + 1) +
+    p(d.getDate()) +
+    "-" +
+    p(d.getHours()) +
+    p(d.getMinutes());
+  const head = String(text || "")
+    .replace(/^#+\s*/m, "")
+    .split(/\r?\n/)
+    .find((l) => l.trim())
+    ?.trim()
+    .replace(/[\\/:*?"<>|#^\[\]`]+/g, " ")
+    .trim()
+    .slice(0, 18)
+    .trim();
+  return (head || prefix + "-" + stamp) + ".md";
+}
+
 class Assistant extends ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
+    this.sessionId = null;
     this.messages = [];
     this.entries = [];
+    this.targetLocked = false;
+    this.lockedFile = null;
+    this.selection = null;
+    this.attachments = [];
+    this.images = [];
   }
   getViewType() {
     return VIEW;
@@ -111,13 +151,221 @@ class Assistant extends ItemView {
     const config = connection(this.app);
     return config ? JSON.stringify([config.id, config.url, config.model]) : "";
   }
+  activeTargetFile() {
+    if (this.controller) return this.pinned;
+    if (this.targetLocked && this.lockedFile) {
+      const stillExists =
+        !this.app.vault?.getAbstractFileByPath ||
+        this.app.vault.getAbstractFileByPath(this.lockedFile.path);
+      if (stillExists) return this.lockedFile;
+      this.targetLocked = false;
+      this.lockedFile = null;
+    }
+    return this.plugin.current;
+  }
+  toggleLock() {
+    if (this.controller) return;
+    if (this.targetLocked) {
+      this.targetLocked = false;
+      this.lockedFile = null;
+    } else if (this.plugin.current) {
+      this.targetLocked = true;
+      this.lockedFile = this.plugin.current;
+    } else {
+      new Notice("请先打开一篇笔记再锁定。");
+      return;
+    }
+    this.refresh();
+  }
+  setSelection(sel) {
+    if (!sel?.text) return;
+    this.selection = {
+      path: sel.path || this.activeTargetFile()?.path || "",
+      text: String(sel.text).slice(0, 4000),
+    };
+    this.renderContextBar();
+    this.input?.focus();
+  }
+  addAttachment(item) {
+    if (!item?.path) return;
+    if (isExcluded(this.app, item.path)) {
+      new Notice("该路径位于私密排除目录，已禁止附带。");
+      return;
+    }
+    if (this.attachments.some((a) => a.path === item.path)) return;
+    if (this.attachments.length >= 5) {
+      new Notice("单轮最多附带 5 项参考资料。");
+      return;
+    }
+    this.attachments.push({ path: item.path, kind: item.kind || "file" });
+    this.renderContextBar();
+  }
+  async addImages(fileList) {
+    for (const file of Array.from(fileList || [])) {
+      if (this.images.length >= MAX_IMAGES) {
+        new Notice("单轮最多上传 " + MAX_IMAGES + " 张图片。");
+        break;
+      }
+      try {
+        const img = await compressImageFile(file);
+        this.images.push(img);
+      } catch (e) {
+        fail(e.message);
+      }
+    }
+    this.renderContextBar();
+  }
+  grabEditorSelection() {
+    const ws = this.app.workspace;
+    let found = null;
+    const activeEd = ws?.activeEditor;
+    const activeSel = activeEd?.editor?.getSelection?.()?.trim();
+    if (activeSel) {
+      found = {
+        path: activeEd.file?.path || this.activeTargetFile()?.path || "",
+        text: activeSel,
+      };
+    }
+    if (!found && ws?.getLeavesOfType) {
+      for (const leaf of ws.getLeavesOfType("markdown")) {
+        const text = leaf?.view?.editor?.getSelection?.()?.trim();
+        if (text) {
+          found = { path: leaf.view.file?.path || "", text };
+          break;
+        }
+      }
+    }
+    if (!found) {
+      new Notice("请先在笔记中选中一段文字，再点此抓取。");
+      return;
+    }
+    if (found.path && isExcluded(this.app, found.path)) {
+      new Notice("该笔记位于私密排除目录，已禁止发送。");
+      return;
+    }
+    this.setSelection(found);
+    new Notice("已抓取 " + found.text.length + " 字选区。");
+  }
+  renderContextBar() {
+    if (!this.contextBar) return;
+    this.contextBar.replaceChildren();
+    const hasAny =
+      Boolean(this.selection) ||
+      this.attachments.length > 0 ||
+      this.images.length > 0;
+    this.contextBar.hidden = !hasAny;
+    if (!hasAny) return;
+
+    if (this.selection) {
+      const chip = el(this.contextBar, "span", "vm-context-chip is-selection");
+      setIcon(el(chip, "span", "vm-context-chip-icon"), "scissors");
+      el(
+        chip,
+        "span",
+        "vm-context-chip-text",
+        "选区 · " + this.selection.text.length + " 字",
+      );
+      chip.title = this.selection.path || "选中内容";
+      button(
+        chip,
+        "移除选区",
+        () => {
+          this.selection = null;
+          this.renderContextBar();
+        },
+        "vm-context-chip-remove",
+        "x",
+      );
+    }
+
+    for (const att of this.attachments) {
+      const chip = el(this.contextBar, "span", "vm-context-chip");
+      setIcon(
+        el(chip, "span", "vm-context-chip-icon"),
+        att.kind === "folder" ? "folder-open" : "file-text",
+      );
+      const shortName = att.path.split("/").pop() || att.path;
+      el(
+        chip,
+        "span",
+        "vm-context-chip-text",
+        (att.kind === "pdf" ? "PDF · " : "") + shortName,
+      );
+      chip.title = att.path;
+      button(
+        chip,
+        "移除 " + att.path,
+        () => {
+          this.attachments = this.attachments.filter((x) => x.path !== att.path);
+          this.renderContextBar();
+        },
+        "vm-context-chip-remove",
+        "x",
+      );
+    }
+
+    this.images.forEach((img, idx) => {
+      const chip = el(this.contextBar, "span", "vm-context-chip is-image");
+      const thumb = el(chip, "img", "vm-image-thumb");
+      thumb.src = img.dataUrl;
+      thumb.alt = img.name;
+      el(chip, "span", "vm-context-chip-text", img.name);
+      button(
+        chip,
+        "移除图片",
+        () => {
+          this.images.splice(idx, 1);
+          this.renderContextBar();
+        },
+        "vm-context-chip-remove",
+        "x",
+      );
+    });
+  }
+  openHistory() {
+    if (this.plugin.busy) return;
+    new HistoryModal(this.app, {
+      hasCurrent: this.entries.length > 0,
+      onSelect: (id) => {
+        const s = switchSession(this.app, id);
+        if (s) this.restoreSession(s);
+      },
+      onDelete: (id) => {
+        const next = deleteSession(this.app, id);
+        if (this.sessionId === id) {
+          if (next) this.restoreSession(next);
+          else this.welcome(false);
+        }
+      },
+      onNew: () => this.welcome(true, true),
+      onExport: () => {
+        if (!this.entries.length) return;
+        const firstUser =
+          this.entries.find((e) => e.role === "user")?.text || "";
+        const title = firstUser.replace(/^◆ [^\n]*\n?/, "").split(/\r?\n/)[0];
+        const md = formatSessionMarkdown(this.entries, title);
+        new SaveNoteModal(
+          this.app,
+          defaultNoteName("对话记录", title),
+          "导出对话为新笔记",
+          (path) => {
+            void this.start("导出对话到 " + path, [
+              { tool: "create_note", path, content: md },
+            ]);
+          },
+        ).open();
+      },
+    }).open();
+  }
   persistSession() {
-    saveSession(this.app, {
+    const id = saveSession(this.app, {
+      id: this.sessionId || undefined,
       destination: this.destination || this.currentDestination(),
       messages: this.messages,
       entries: this.entries,
       lastSkillPath: this.lastSkillPath || null,
     });
+    if (id) this.sessionId = id;
   }
   syncActiveFile() {
     const file = this.app.workspace?.getActiveFile?.();
@@ -207,10 +455,18 @@ class Assistant extends ItemView {
     this.undoBadge = el(this.undo, "span", "vm-badge");
     this.undoBadge.hidden = true;
 
+    this.historyBtn = button(
+      headerActions,
+      "历史对话",
+      () => this.openHistory(),
+      "vm-icon",
+      "history",
+    );
+
     this.reset = button(
       headerActions,
       "新对话",
-      () => this.welcome(),
+      () => this.welcome(true, true),
       "vm-icon",
       "message-square-plus",
     );
@@ -232,8 +488,14 @@ class Assistant extends ItemView {
 
     const foot = el(root, "div", "vm-foot");
     const targetBar = el(foot, "div", "vm-target-bar");
-    this.target = el(targetBar, "div", "vm-target");
-    setIcon(el(this.target, "span", "vm-target-icon"), "file-text");
+    this.target = button(
+      targetBar,
+      "",
+      () => this.toggleLock(),
+      "vm-target",
+    );
+    this.targetIcon = el(this.target, "span", "vm-target-icon");
+    setIcon(this.targetIcon, "file-text");
     this.targetText = el(this.target, "span", "vm-target-text");
 
     this.skillButton = button(
@@ -248,17 +510,37 @@ class Assistant extends ItemView {
     );
 
     this.selectSkill(null);
+    this.contextBar = el(foot, "div", "vm-row vm-context-bar");
+    this.contextBar.hidden = true;
     const composer = el(foot, "div", "vm-composer");
     this.input = el(composer, "textarea", "vm-input");
     this.input.rows = 1;
-    this.input.placeholder = "想让 Obsidian 帮你做什么？";
+    this.input.placeholder = "想做什么？可用 @ 附带笔记，/ 选技能";
     this.input.setAttribute("aria-label", "输入要求");
-    this.input.oninput = () => this.resizeInput();
+    this.suggest = attachSuggest(this.app, this.input, composer, {
+      onPickAttachment: (item) => this.addAttachment(item),
+      onPickSkill: (skill) => this.selectSkill(skill),
+    });
+    this.input.oninput = () => {
+      this.resizeInput();
+      this.suggest?.evaluate();
+    };
     this.input.onkeydown = (e) => {
+      if (this.suggest?.onKeyDown(e)) return;
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) {
         e.preventDefault();
         this.submit();
       }
+    };
+
+    const imagePicker = el(composer, "input");
+    imagePicker.type = "file";
+    imagePicker.accept = "image/*";
+    imagePicker.multiple = true;
+    imagePicker.hidden = true;
+    imagePicker.onchange = () => {
+      if (imagePicker.files?.length) void this.addImages(imagePicker.files);
+      imagePicker.value = "";
     };
 
     const controls = el(composer, "div", "vm-row vm-controls");
@@ -288,6 +570,32 @@ class Assistant extends ItemView {
     };
 
     const sendWrap = el(controls, "div", "vm-row vm-send-wrap");
+    const toolsRow = el(sendWrap, "div", "vm-row vm-composer-tools");
+    this.atBtn = button(
+      toolsRow,
+      "附带笔记、PDF 或目录 (@)",
+      () => this.suggest?.openFilePicker(),
+      "vm-tool-icon",
+      "at-sign",
+    );
+    this.imgBtn = button(
+      toolsRow,
+      "添加图片",
+      () => {
+        if (!this.plugin.busy) imagePicker.click();
+      },
+      "vm-tool-icon",
+      "image",
+    );
+    this.selBtn = button(
+      toolsRow,
+      "抓取当前笔记选中文字",
+      () => {
+        if (!this.plugin.busy) this.grabEditorSelection();
+      },
+      "vm-tool-icon",
+      "scissors",
+    );
     el(sendWrap, "span", "vm-kbd-hint", "⌘/Ctrl ↵");
     this.send = button(
       sendWrap,
@@ -310,18 +618,20 @@ class Assistant extends ItemView {
       this.stopKeyboard = followKeyboard(root, this.log);
   }
   onClose() {
+    this.suggest?.destroy();
     this.stopKeyboard?.();
     this.controller?.abort();
     this.contentEl.replaceChildren();
     return Promise.resolve();
   }
-  restoreSession() {
-    const saved = loadSession(this.app);
+  restoreSession(target = null) {
+    const saved = target || loadSession(this.app);
     if (!saved) {
       this.welcome(false);
       return;
     }
     this.log.replaceChildren();
+    this.sessionId = saved.id || null;
     this.entries = saved.entries;
     const currentDest = this.currentDestination();
     this.destination = currentDest;
@@ -357,13 +667,19 @@ class Assistant extends ItemView {
       : "选择本轮 Skill";
     this.skillButton.classList.toggle("is-active", !!skill);
   }
-  welcome(clearSaved = true) {
+  welcome(clearSaved = true, archiveCurrent = false) {
     if (this.controller) return;
     this.selectSkill(null);
+    this.sessionId = null;
     this.lastSkillPath = null;
+    this.selection = null;
+    this.attachments = [];
+    this.images = [];
+    this.renderContextBar();
     this.messages = [];
     this.entries = [];
-    if (clearSaved) clearSession(this.app);
+    if (archiveCurrent) startNewSession(this.app);
+    else if (clearSaved) clearSession(this.app);
     this.log.replaceChildren();
     const home = el(this.log, "div", "vm-home");
     const hero = el(home, "div", "vm-hero");
@@ -449,12 +765,32 @@ class Assistant extends ItemView {
     this.hint.textContent = hints[this.mode.value];
     this.mode.title = this.hint.textContent;
 
-    const activePath = this.controller
-      ? this.pinned?.path
-      : this.plugin.current?.path;
-    this.target.classList.toggle("is-active", Boolean(activePath));
-    this.targetText.textContent = "当前笔记 · " + (activePath || "未打开");
-    this.target.title = this.targetText.textContent;
+    const rawTarget = this.activeTargetFile();
+    const excludedTarget = Boolean(
+      rawTarget && isExcluded(this.app, rawTarget.path),
+    );
+    const activePath = rawTarget?.path || "";
+    this.target.classList.toggle("is-active", Boolean(activePath) && !excludedTarget);
+    this.target.classList.toggle(
+      "is-locked",
+      Boolean(this.targetLocked && rawTarget),
+    );
+    if (this.targetIcon) {
+      setIcon(
+        this.targetIcon,
+        this.targetLocked && rawTarget ? "pin" : "file-text",
+      );
+    }
+    this.targetText.textContent =
+      "当前笔记 · " +
+      (activePath
+        ? excludedTarget
+          ? activePath + "（受隐私保护）"
+          : activePath
+        : "未打开");
+    this.target.title = this.targetLocked
+      ? this.targetText.textContent + " · 点击取消锁定"
+      : this.targetText.textContent + " · 点击锁定当前笔记";
 
     const stackCount = this.plugin.stack.length;
     this.undo.disabled = !stackCount || this.plugin.busy;
@@ -464,6 +800,10 @@ class Assistant extends ItemView {
     this.selectSkill(this.skill);
     this.skillButton.disabled = this.plugin.busy;
     this.mode.disabled = this.reset.disabled = !!this.controller;
+    if (this.historyBtn) this.historyBtn.disabled = this.plugin.busy;
+    if (this.atBtn) this.atBtn.disabled = this.plugin.busy;
+    if (this.imgBtn) this.imgBtn.disabled = this.plugin.busy;
+    if (this.selBtn) this.selBtn.disabled = this.plugin.busy;
 
     const running = Boolean(this.controller);
     this.send.classList.toggle("is-running", running);
@@ -491,7 +831,7 @@ class Assistant extends ItemView {
     this.log.scrollTop = this.log.scrollHeight;
     return node;
   }
-  errorCard(message, { skill, retryText = "", canRetry = false } = {}) {
+  errorCard(message, { skill, context, retryText = "", canRetry = false } = {}) {
     const card = el(this.log, "div", "vm-error");
     setIcon(el(card, "span", "vm-error-icon"), "alert-circle");
     const body = el(card, "div", "vm-error-body");
@@ -505,7 +845,7 @@ class Assistant extends ItemView {
           () => {
             if (this.plugin.busy) return;
             actions.remove();
-            void this.start(retryText, null, skill);
+            void this.start(retryText, null, skill, context);
           },
           "vm-reply-action vm-retry-btn",
         );
@@ -516,6 +856,12 @@ class Assistant extends ItemView {
         "填回输入框",
         () => {
           this.selectSkill(skill);
+          if (context) {
+            this.selection = context.selection || null;
+            this.attachments = [...(context.attachments || [])];
+            this.images = [...(context.images || [])];
+            this.renderContextBar();
+          }
           this.input.value = retryText;
           this.resizeInput();
           this.input.focus();
@@ -560,6 +906,44 @@ class Assistant extends ItemView {
       "vm-reply-action",
     );
     setButtonVisual(copy, "copy", "复制");
+    if (message.trim()) {
+      const appendBtn = button(
+        tools,
+        "追加到笔记",
+        () => {
+          if (this.plugin.busy) return;
+          const target = this.activeTargetFile();
+          if (!target) return fail("请先打开一篇要追加的笔记。");
+          if (isExcluded(this.app, target.path))
+            return fail("当前笔记位于私密排除目录，已禁止写入。");
+          void this.start("将回复追加到 " + target.path, [
+            { tool: "append_note", path: target.path, content: message },
+          ]);
+        },
+        "vm-reply-action",
+      );
+      setButtonVisual(appendBtn, "plus-circle", "追加到笔记");
+
+      const saveNewBtn = button(
+        tools,
+        "存为新笔记",
+        () => {
+          if (this.plugin.busy) return;
+          new SaveNoteModal(
+            this.app,
+            defaultNoteName("AI笔记", message),
+            "保存为新笔记",
+            (path) => {
+              void this.start("保存回复到 " + path, [
+                { tool: "create_note", path, content: message },
+              ]);
+            },
+          ).open();
+        },
+        "vm-reply-action",
+      );
+      setButtonVisual(saveNewBtn, "file-plus", "存为新笔记");
+    }
     if (options.skillPath) {
       const open = button(
         tools,
@@ -622,7 +1006,7 @@ class Assistant extends ItemView {
       el(head, "strong", "vm-review-title", change.title);
 
       const preview = el(card, "div", "vm-preview");
-      renderPreview(preview, change.preview);
+      renderPreview(preview, change.preview, change.diff);
 
       const read = change.risk === "read" && config;
       if (read)
@@ -711,32 +1095,53 @@ class Assistant extends ItemView {
     }
   }
   submit() {
-    const text = this.input.value.trim();
+    const raw = this.input.value.trim();
+    const text = raw || (this.images.length ? "请查看图片并说明重点" : "");
     if (!text) return;
     if (!connection(this.app)) {
       new Connect(this.plugin).open();
       return;
     }
     if (this.plugin.busy) return;
+    this.suggest?.close();
     this.input.value = "";
     this.resizeInput();
     const skill = this.skill;
+    const context = {
+      selection: this.selection,
+      attachments: [...this.attachments],
+      images: [...this.images],
+    };
     this.selectSkill(null);
-    void this.start(text, null, skill);
+    this.selection = null;
+    this.attachments = [];
+    this.images = [];
+    this.renderContextBar();
+    void this.start(text, null, skill, context);
   }
-  async start(text, local, skill) {
+  async start(text, local, skill, context = {}) {
     const p = this.plugin;
     if (p.busy) {
       new Notice("请先完成正在进行的任务。");
       return;
     }
+    const rawCurrent = this.activeTargetFile();
+    const current =
+      rawCurrent && !isExcluded(this.app, rawCurrent.path) ? rawCurrent : null;
+    this.pinned = rawCurrent;
     p.busy = true;
     this.controller = new AbortController();
     const signal = this.controller.signal;
-    const current = p.current;
-    this.pinned = current;
     this.log.querySelector(".vm-home")?.remove();
-    const display = skill?.body ? "◆ " + skill.name + "\n" + text : text;
+    const tags = [];
+    if (skill?.body) tags.push("◆ " + skill.name);
+    if (context.selection?.text)
+      tags.push("✂ 选区(" + context.selection.text.length + "字)");
+    for (const att of context.attachments || []) {
+      tags.push("@" + (att.path.split("/").pop() || att.path));
+    }
+    if (context.images?.length) tags.push("🖼 " + context.images.length + "张图");
+    const display = tags.length ? tags.join(" · ") + "\n" + text : text;
     this.line(display, "vm-user");
     if (!local) {
       const last = this.entries.at(-1);
@@ -804,9 +1209,17 @@ class Assistant extends ItemView {
           this.lastSkillPath = null;
         }
         this.destination = destination;
+        const mem = await activeMemory(this.app);
+        if (mem.stale && mem.reason) {
+          this.line(mem.reason, "vm-step");
+        }
         const answer = await runAgent({
           input: text,
           skill,
+          selection: context.selection,
+          attachments: context.attachments,
+          images: context.images,
+          memory: mem.text,
           current,
           history: this.messages,
           lastSkillPath:
@@ -870,6 +1283,7 @@ class Assistant extends ItemView {
       if (outcome === "未完成") {
         this.errorCard(failureMessage, {
           skill,
+          context,
           retryText: local ? "" : text,
           canRetry: !local && runner.count === 0,
         });
@@ -880,6 +1294,10 @@ class Assistant extends ItemView {
           "将刚才的问题填回输入框",
           () => {
             this.selectSkill(skill);
+            this.selection = context.selection || null;
+            this.attachments = [...(context.attachments || [])];
+            this.images = [...(context.images || [])];
+            this.renderContextBar();
             this.input.value = text;
             this.resizeInput();
             this.input.focus();

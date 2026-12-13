@@ -353,3 +353,36 @@ test("parseAnswer extracts single fenced JSON block and runAgent recovers plain 
     /格式不完整/,
   );
 });
+
+test("runAgent passes memory, selection, attachments and images without triggering 64k text overflow", async () => {
+  const { options } = setup();
+  const runner = createRunner(options);
+  const bigBase64 = "data:image/jpeg;base64," + "A".repeat(70000);
+  const reply = await runAgent({
+    ...options,
+    runner,
+    input: "按图片整理成读书卡片",
+    memory: "输出全部使用简体中文",
+    selection: { path: "笔记.md", text: "这是一段被选中的引文" },
+    attachments: [{ path: "资料/参考.pdf", kind: "pdf" }],
+    images: [{ name: "book.jpg", dataUrl: bigBase64 }],
+    history: [],
+    request: async (messages) => {
+      const last = messages.at(-1);
+      assert.ok(Array.isArray(last.content));
+      assert.equal(last.content[0].type, "text");
+      const meta = JSON.parse(last.content[0].text);
+      assert.equal(meta.库级规则, "输出全部使用简体中文");
+      assert.equal(meta.选中片段.内容, "这是一段被选中的引文");
+      assert.deepEqual(meta.附加参考资料, [
+        { path: "资料/参考.pdf", kind: "pdf" },
+      ]);
+      assert.deepEqual(last.content[1], {
+        type: "image_url",
+        image_url: { url: bigBase64 },
+      });
+      return { tool: "finish", message: "已整理完毕" };
+    },
+  });
+  assert.equal(reply.text, "已整理完毕");
+});

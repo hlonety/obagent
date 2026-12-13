@@ -169,3 +169,44 @@ test("model request times out", async (t) => {
   t.mock.timers.tick(120000);
   await assert.rejects(result, /超时/);
 });
+
+test("askChatGPT converts multimodal image_url blocks into Responses input_image", async () => {
+  let sent;
+  await askChatGPT(
+    "fixture",
+    "gpt-5.4",
+    [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "看看图里有什么" },
+          {
+            type: "image_url",
+            image_url: { url: "data:image/jpeg;base64,abc" },
+          },
+        ],
+      },
+    ],
+    async (opts) => {
+      sent = JSON.parse(opts.body);
+      return {
+        status: 200,
+        text: event("response.completed", {
+          response: {
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                content: [{ type: "output_text", text: '{"tool":"finish","message":"看到一张图"}' }],
+              },
+            ],
+          },
+        }),
+      };
+    },
+  );
+  assert.deepEqual(sent.input[0].content, [
+    { type: "input_text", text: "看看图里有什么" },
+    { type: "input_image", image_url: "data:image/jpeg;base64,abc" },
+  ]);
+});

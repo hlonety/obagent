@@ -303,9 +303,17 @@ async function ask(app, config, messages, signal, request, report) {
     const response = await Promise.race([timeout, http]);
     if (signal.aborted) throw Error("已停止");
     if (response.status < 200 || response.status >= 300) {
+      const hasImages =
+        Array.isArray(messages) &&
+        messages.some(
+          (m) =>
+            Array.isArray(m?.content) &&
+            m.content.some((p) => p?.type === "image_url"),
+        );
       const reasons = {
         400:
           "模型或参数不匹配" +
+          (hasImages ? "（或当前模型不支持图片输入）" : "") +
           (effort(config) ? "，可将思考强度改回默认" : "") +
           (stream ? "，或在供应商设置关闭流式传输" : ""),
         401: "密钥无效",
