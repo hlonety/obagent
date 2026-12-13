@@ -14,6 +14,7 @@ const supported = new Set([
   "read_note",
   "create_folder",
   "create_note",
+  "create_skill",
   "append_note",
   "replace_text",
   "edit_note",
@@ -445,9 +446,80 @@ async function move(app, file, from, to, text) {
   return vault.read(file);
 }
 
+// One approval covers the exact file and only the missing parent folders.
+function createSkill(app, action) {
+  const { vault } = app;
+  const { name, description, instructions } = action;
+  check(
+    typeof name === "string" && /^[^\s/$]{1,64}$/u.test(name),
+    "技能名限 1 至 64 字，不含空格、/ 或 $。",
+  );
+  check(
+    typeof description === "string" &&
+      description.trim() &&
+      description.length <= 300,
+    "请说明技能用途，限 300 字。",
+  );
+  check(
+    typeof instructions === "string" &&
+      instructions.trim() &&
+      instructions.length <= 12000 &&
+      !/^---[ \t]*(?:\r?\n|$)/.test(instructions.trim()),
+    "请提供不带属性区的技能正文，限 12000 字。",
+  );
+  const dir = "obagent-skills/" + name;
+  const path = validate(vault, dir + "/SKILL.md");
+  check(!vault.getAbstractFileByPath(path), "技能已存在，请先读取后再修改。");
+  const content =
+    "---\nname: " +
+    JSON.stringify(name) +
+    "\ndescription: " +
+    JSON.stringify(description.trim()) +
+    "\n---\n\n" +
+    instructions.trim() +
+    "\n";
+  checkNewText(content);
+  return {
+    title: "创建 Skill · " + name,
+    preview: path + "（含缺少的上级目录，默认不自动启用）\n" + content,
+    risk: "sensitive",
+    async apply() {
+      const folders = [];
+      try {
+        for (const parent of ["obagent-skills", dir]) {
+          if (!vault.getAbstractFileByPath(parent))
+            folders.unshift(await create(app, parent, true).apply());
+        }
+        const note = await create(app, path, false, content).apply();
+        return {
+          result: note.result + "，未自动启用",
+          async undo() {
+            await note.undo();
+            await cleanup();
+          },
+        };
+      } catch (e) {
+        await cleanup();
+        throw e;
+      }
+      async function cleanup() {
+        // Preserve folders that have since acquired other contents.
+        for (const folder of folders) {
+          try {
+            await folder.undo();
+          } catch {
+            break;
+          }
+        }
+      }
+    },
+  };
+}
+
 async function noteTool(app, a, currentFile) {
   if (!a || !supported.has(a.tool)) return null;
   const { vault } = app;
+  if (a.tool === "create_skill") return createSkill(app, a);
   const offset = a.offset ?? 0;
   check(Number.isSafeInteger(offset) && offset >= 0, "分页位置不正确。");
   if (["list_notes", "search_notes"].includes(a.tool))
@@ -514,6 +586,7 @@ async function noteTool(app, a, currentFile) {
 }
 
 module.exports = {
+  pathAllowed,
   noteTool,
   noteHelp,
   listBackups,

@@ -279,3 +279,28 @@ test("backups automatically prune past count and age limits and support clearBac
   assert.equal((await listBackups(vault)).length, 0);
   assert.ok(store.has(dir + "/notes.txt"));
 });
+
+test("生成技能需预览，拒绝覆盖并能撤销新建的父目录", async () => {
+  const { tool, files } = fixture();
+  const args = {
+    name: "review",
+    description: "检查材料",
+    instructions: "按段落提炼问题。",
+  };
+  const path = "obagent-skills/review/SKILL.md";
+  const change = await tool("create_skill", args);
+  assert.equal(change.risk, "sensitive");
+  assert.equal(files.has(path), false);
+  assert.match(change.preview, /按段落提炼/);
+  const result = await change.apply();
+  assert.match(files.get(path).text, /name: "review"/);
+  await assert.rejects(tool("create_skill", args), /已存在/);
+  await result.undo();
+  assert.equal(files.has(path), false);
+  assert.equal(files.has("obagent-skills"), false);
+  for (const name of ["../a", "..", "x/y", ".hidden", "a b"])
+    await assert.rejects(tool("create_skill", { ...args, name }));
+  await assert.rejects(
+    tool("create_skill", { ...args, instructions: "<script>x</script>" }),
+  );
+});

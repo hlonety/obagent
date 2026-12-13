@@ -2,6 +2,7 @@
 const { Notice, PluginSettingTab, setIcon } = require("obsidian");
 const { listBackups, clearBackups } = require("./notes");
 const { el, button, showVersion } = require("./ui-dom");
+const { automatic, autoKey } = require("./skill-runtime");
 const { createExample } = require("./skills");
 const { providerList } = require("./ui-connect");
 
@@ -24,6 +25,21 @@ class Settings extends PluginSettingTab {
       "p",
       "vm-sub",
       "在库中添加 obagent-skills/技能名/SKILL.md，或创建示例后编辑。点聊天输入框上方的 Skill 即可预览和选用。",
+    );
+    const label = el(skills, "label", "vm-row");
+    const toggle = el(label, "input");
+    toggle.type = "checkbox";
+    toggle.checked = automatic(this.app);
+    label.append("自动匹配 Skill");
+    toggle.onchange = () => {
+      this.app.saveLocalStorage(autoKey, toggle.checked);
+      this.plugin.refresh();
+    };
+    el(
+      skills,
+      "p",
+      "vm-sub",
+      "模型会收到内置和已开启技能的名称与用途，按需加载正文。库内技能需先在聊天页预览并允许自动匹配。关闭后仍可手动选择。",
     );
     const example = button(skills, "创建学习卡片示例", async () => {
       example.disabled = true;

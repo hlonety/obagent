@@ -1903,3 +1903,6 @@ select.vm-skill-select { width: 100%; }
   gap: 8px;
   justify-content: flex-end;
 }
+.vm-connect button.vm-skill-trust[hidden] { display: none; }
+.vm-connect .vm-skill-select ~ .vm-row { flex-wrap: wrap; }
+.vm-connect .vm-skill-select ~ .vm-sub { overflow-wrap: anywhere; }

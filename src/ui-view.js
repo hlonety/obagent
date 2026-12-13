@@ -1,5 +1,11 @@
 "use strict";
-const { ItemView, MarkdownRenderer, Notice, setIcon } = require("obsidian");
+const {
+  ItemView,
+  MarkdownRenderer,
+  Notice,
+  parseYaml,
+  setIcon,
+} = require("obsidian");
 const {
   connection,
   providers,
@@ -22,6 +28,7 @@ const {
   reviewMeta,
   renderPreview,
 } = require("./ui-dom");
+const { automatic, skillSession } = require("./skill-runtime");
 const { SkillPicker } = require("./ui-skills");
 const { turnProgress } = require("./ui-turn");
 const { Providers, Connect } = require("./ui-connect");
@@ -333,8 +340,14 @@ class Assistant extends ItemView {
   }
   selectSkill(skill) {
     this.skill = skill;
-    this.skillButton.textContent = skill ? "◆ " + skill.name : "Skill ＋";
-    this.skillButton.title = skill
+    this.skillButton.textContent = skill?.body
+      ? "◆ " + skill.name
+      : skill?.off
+        ? "Skill · 关"
+        : automatic(this.app)
+          ? "Skill · 自动"
+          : "Skill ＋";
+    this.skillButton.title = skill?.body
       ? skill.name + " · 点击更换或取消"
       : "选择本轮 Skill";
     this.skillButton.classList.toggle("is-active", !!skill);
@@ -442,6 +455,7 @@ class Assistant extends ItemView {
     this.undoBadge.textContent = stackCount > 99 ? "99+" : String(stackCount);
     this.undoBadge.hidden = stackCount === 0;
 
+    this.selectSkill(this.skill);
     this.skillButton.disabled = this.plugin.busy;
     this.mode.disabled = this.reset.disabled = !!this.controller;
 
@@ -699,7 +713,7 @@ class Assistant extends ItemView {
     const current = p.current;
     this.pinned = current;
     this.log.querySelector(".vm-home")?.remove();
-    const display = skill ? "◆ " + skill.name + "\n" + text : text;
+    const display = skill?.body ? "◆ " + skill.name + "\n" + text : text;
     this.line(display, "vm-user");
     if (!local) {
       const last = this.entries.at(-1);
@@ -715,7 +729,24 @@ class Assistant extends ItemView {
     let outcome = "已完成";
     let failureMessage = "";
     const config = local ? null : connection(this.app);
+    const confirm = async (change) => {
+      if (
+        change.risk === "read" &&
+        config &&
+        providers(this.app).some(
+          (p) =>
+            p.id === config.id && p.url === config.url && p.allowReads === true,
+        )
+      )
+        return;
+      turn.status("等待你的批准");
+      await this.confirm(change, signal, config, turn.list);
+      turn.status("正在执行");
+    };
     const runner = createRunner({
+      skills: local
+        ? null
+        : skillSession(this.app, skill, parseYaml, turn.step, confirm),
       app: this.app,
       current,
       mode: this.mode.value,
@@ -723,22 +754,7 @@ class Assistant extends ItemView {
       signal,
       undoStack: p.stack,
       report: turn.step,
-      confirm: async (change) => {
-        if (
-          change.risk === "read" &&
-          config &&
-          providers(this.app).some(
-            (p) =>
-              p.id === config.id &&
-              p.url === config.url &&
-              p.allowReads === true,
-          )
-        )
-          return;
-        turn.status("等待你的批准");
-        await this.confirm(change, signal, config, turn.list);
-        turn.status("正在执行");
-      },
+      confirm,
     });
     try {
       if (local) {
