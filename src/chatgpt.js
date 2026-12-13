@@ -211,7 +211,7 @@ function selectAccount(app, id, selection, catalog) {
     ...entries.filter((p) => p.id !== id),
   ]);
 }
-async function respond(app, c, messages, signal, request) {
+async function respond(app, c, messages, signal, request, report) {
   if (c.url !== endpoint) throw Error("ChatGPT 地址无效，请重新授权。");
   const text = await authorized(app, c.id, request, (token) =>
     askChatGPT(
@@ -221,6 +221,7 @@ async function respond(app, c, messages, signal, request) {
       request,
       signal,
       parameters(c).reasoning,
+      report,
     ),
   );
   return parseAnswer(text);

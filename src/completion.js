@@ -1,11 +1,10 @@
 "use strict";
 
-// Obsidian requestUrl buffers the response. SSE lets the provider send data
-// during generation, but no partial action is ever returned to the runner.
-function completion(response) {
+const { reportThought, progressEvent, eventData } = require("./progress");
+function completion(response, report) {
   const text = response.text;
   if (typeof text === "string" && /^(?:data:|event:|:)/m.test(text.trimStart()))
-    return streamContent(text.trimStart());
+    return streamContent(text.trimStart(), response.observed ? null : report);
   let choice;
   try {
     choice = response.json.choices[0];
@@ -14,6 +13,7 @@ function completion(response) {
   }
   if (!choice) throw Error("模型没有返回候选结果。");
   checkFinish(choice);
+  reportThought(choice.message, report);
   return choice.message?.content;
 }
 
@@ -31,16 +31,11 @@ function checkFinish(choice) {
     throw Error("模型没有正常结束，本次回复未执行。");
 }
 
-function streamContent(text) {
+function streamContent(text, report) {
   const parts = [];
   let stopped = false;
   for (const block of text.replace(/\r\n?/g, "\n").split(/\n\n+/)) {
-    const data = block
-      .split("\n")
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trimStart())
-      .join("\n")
-      .trim();
+    const data = eventData(block);
     if (!data) continue;
     if (data === "[DONE]") break;
     let chunk;
@@ -56,6 +51,7 @@ function streamContent(text) {
     if (stopped || !choice || (choice.index != null && choice.index !== 0))
       throw Error("模型返回的片段顺序异常，本次回复未执行。");
     checkFinish(choice);
+    if (report) progressEvent(chunk, report);
     const piece = choice.delta?.content;
     if (piece != null && typeof piece !== "string")
       throw Error("模型返回了无效的文字片段。");

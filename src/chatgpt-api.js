@@ -113,7 +113,8 @@ async function listChatGPT(token, request, signal) {
   return items;
 }
 
-function readStream(text) {
+function readStream(text, report) {
+  let summary = "";
   if (typeof text !== "string") throw Error("ChatGPT 没有返回事件流。");
   let output = "";
   for (const block of text.replace(/\r\n?/g, "\n").split(/\n\n+/)) {
@@ -131,6 +132,9 @@ function readStream(text) {
       throw Error("ChatGPT 返回的事件不完整，已停止。");
     }
     switch (event?.type) {
+      case "response.reasoning_summary_text.delta":
+        if (typeof event.delta === "string") summary += event.delta;
+        break;
       case "response.output_text.delta":
         if (typeof event.delta !== "string")
           throw Error("ChatGPT 返回了无效的文字片段。");
@@ -169,6 +173,22 @@ function readStream(text) {
             .map((p) => p.text)
             .join("") || output;
         if (!result.trim()) throw Error("ChatGPT 没有返回文字。");
+        const notes = Array.isArray(final?.output)
+          ? final.output
+              .filter(
+                (item) =>
+                  item?.type === "reasoning" && Array.isArray(item.summary),
+              )
+              .flatMap((item) => item.summary)
+              .filter(
+                (part) =>
+                  part?.type === "summary_text" &&
+                  typeof part.text === "string",
+              )
+              .map((part) => part.text)
+              .join("\n")
+          : "";
+        if (notes || summary) report?.("summary", notes || summary);
         return result;
       }
     }
@@ -176,7 +196,15 @@ function readStream(text) {
   throw Error("ChatGPT 回复中断，未收到完成事件。");
 }
 
-async function askChatGPT(token, model, messages, request, signal, reasoning) {
+async function askChatGPT(
+  token,
+  model,
+  messages,
+  request,
+  signal,
+  reasoning,
+  report,
+) {
   if (typeof model !== "string" || !model.trim())
     throw Error("请选择 ChatGPT 模型。");
   const input = messages.map(({ role, content }) => ({ role, content }));
@@ -187,7 +215,7 @@ async function askChatGPT(token, model, messages, request, signal, reasoning) {
     store: false,
     stream: true,
   });
-  return readStream(response.text);
+  return readStream(response.text, report);
 }
 
 module.exports = { listChatGPT, askChatGPT };

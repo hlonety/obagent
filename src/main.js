@@ -25,10 +25,10 @@ const { renderStyle } = require("./appearance");
 const { providers: presetsAPI, providerFor, custom } = require("./providers");
 const chatgpt = require("./chatgpt");
 
-function askConnected(app, config, messages, signal) {
+function askConnected(app, config, messages, signal, report) {
   if (config.kind === "chatgpt")
-    return chatgpt.respond(app, config, messages, signal, requestUrl);
-  return ask(app, config, messages, signal, requestUrl);
+    return chatgpt.respond(app, config, messages, signal, requestUrl, report);
+  return ask(app, config, messages, signal, requestUrl, report);
 }
 
 function openBrowser(url) {
@@ -1289,17 +1289,60 @@ class Assistant extends ItemView {
             round++;
             const step = "第 " + round + " 次请求";
             const elapsed = () => Math.floor((Date.now() - started) / 1000);
+            this.log.appendChild(status);
+            this.log.scrollTop = this.log.scrollHeight;
+            let phase = "等待响应";
+            let panel, title, body, label;
+            let complete = false;
             const update = () =>
-              setStatus(step + " · 等待模型 " + elapsed() + " 秒");
+              setStatus(step + " · " + elapsed() + " 秒 · " + phase);
+            const report = (type, text) => {
+              if (s.aborted) return;
+              if (type === "answer") {
+                if (phase !== "正在接收回复") {
+                  phase = "正在接收回复";
+                  update();
+                }
+                return;
+              }
+              if (!panel) {
+                label = type === "summary" ? "思考摘要" : "思考过程";
+                panel = el(this.log, "details", "vm-thought");
+                this.log.insertBefore(panel, status);
+                title = el(panel, "summary", "", step + " · " + label);
+                body = el(panel, "div", "vm-thought-text");
+                phase = "正在接收" + label;
+                update();
+                this.log.scrollTop = this.log.scrollHeight;
+              }
+              const atEnd =
+                panel.open &&
+                body.scrollHeight - body.clientHeight - body.scrollTop < 16;
+              if (!body.firstChild) body.textContent = text;
+              else body.firstChild.appendData(text);
+              if (atEnd) body.scrollTop = body.scrollHeight;
+            };
             update();
             const timer = setInterval(update, 1000);
             try {
-              return await askConnected(this.app, config, messages, s);
+              const result = await askConnected(
+                this.app,
+                config,
+                messages,
+                s,
+                report,
+              );
+              complete = true;
+              return result;
             } catch (e) {
               if (s.aborted) throw e;
               throw Error(step + "（" + elapsed() + " 秒）" + e.message);
             } finally {
               clearInterval(timer);
+              if (panel) {
+                panel.open = false;
+                if (!complete) title.textContent += "（已中断）";
+              }
             }
           },
           report: (s) => this.line(s, "vm-step"),

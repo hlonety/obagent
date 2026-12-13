@@ -9,6 +9,7 @@ const {
   effort,
 } = require("./reasoning");
 const { completion, transportError } = require("./completion");
+const { requestProgress } = require("./progress");
 const configKey = "vaultmind.connection.v1";
 
 function endpoint(raw) {
@@ -237,10 +238,15 @@ function parseAnswer(text) {
   return action;
 }
 
-async function ask(app, config, messages, signal, request) {
+async function ask(app, config, messages, signal, request, report) {
   const key = credentials(app, config);
   const stream = config.stream !== false;
   const seconds = 300;
+  const transfer = new AbortController();
+  const send =
+    stream && report
+      ? (options) => requestProgress(options, request, transfer.signal, report)
+      : request;
   if (signal.aborted) throw Error("已停止");
   let timer, stop;
   try {
@@ -261,7 +267,7 @@ async function ask(app, config, messages, signal, request) {
     });
     const http = Promise.resolve()
       .then(() =>
-        request({
+        send({
           url: config.url,
           method: "POST",
           throw: false,
@@ -305,8 +311,9 @@ async function ask(app, config, messages, signal, request) {
           "。",
       );
     }
-    return parseAnswer(completion(response));
+    return parseAnswer(completion(response, report));
   } finally {
+    transfer.abort();
     clearTimeout(timer);
     signal.removeEventListener("abort", stop);
   }
