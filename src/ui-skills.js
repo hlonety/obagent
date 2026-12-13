@@ -35,6 +35,28 @@ class SkillPicker extends Modal {
     update();
     const description = el(root, "p", "vm-sub");
     const preview = el(root, "div", "vm-skill-preview");
+    const refresh = button(
+      root,
+      "确认新版本并重新开启",
+      async () => {
+        refresh.disabled = true;
+        try {
+          await enableSkill(this.app, this.choice, true);
+          update();
+          await show();
+          new Notice(
+            auto
+              ? "已更新自动匹配的技能。"
+              : "已更新，请在设置中打开自动匹配。",
+          );
+        } catch (e) {
+          new Notice(e.message);
+        } finally {
+          refresh.disabled = false;
+        }
+      },
+      "vm-skill-trust mod-cta",
+    );
     const toggle = button(
       root,
       "",
@@ -84,6 +106,7 @@ class SkillPicker extends Modal {
       const id = ++revision;
       const item = items[select.selectedIndex];
       use.disabled = true;
+      refresh.hidden = true;
       toggle.hidden = true;
       description.textContent = item.path || "";
       preview.textContent = "正在读取…";
@@ -102,12 +125,18 @@ class SkillPicker extends Modal {
         const help = skill.manualOnly
           ? "仅允许手动调用"
           : skill.description || "补充 YAML description 后可自动匹配";
+        refresh.hidden = !(
+          entry &&
+          entry.mtime !== skill.mtime &&
+          !skill.manualOnly &&
+          skill.description
+        );
         description.textContent =
           skill.name +
           " · " +
           help +
           (entry && entry.mtime !== skill.mtime
-            ? "（文件已变更，请先移出再重新开启）"
+            ? "（文件已变更，自动匹配已暂停）"
             : "");
         preview.textContent = skill.body;
         use.disabled = false;

@@ -15,6 +15,8 @@ const supported = new Set([
   "create_folder",
   "create_note",
   "create_skill",
+  "update_skill",
+  "list_skills",
   "append_note",
   "replace_text",
   "edit_note",
@@ -269,7 +271,12 @@ function metadata(parts, action, eol) {
   if (i < 0) lines.push(line);
   else {
     let end = i + 1;
-    while (end < lines.length && /^\s*-\s+/.test(lines[end])) end++;
+    if (
+      key === "description" &&
+      /^description:\s*[>|][+\d-]*\s*$/.test(lines[i])
+    ) {
+      while (end < lines.length && /^(?:[ \t]|$)/.test(lines[end])) end++;
+    } else while (end < lines.length && /^\s*-\s+/.test(lines[end])) end++;
     lines.splice(i, end - i, line);
   }
   const yaml = lines.join(eol);
@@ -480,6 +487,7 @@ function createSkill(app, action) {
     "\n";
   checkNewText(content);
   return {
+    skillPath: path,
     title: "创建 Skill · " + name,
     preview: path + "（含缺少的上级目录，默认不自动启用）\n" + content,
     risk: "sensitive",
@@ -516,12 +524,137 @@ function createSkill(app, action) {
   };
 }
 
+const skillPathPattern = /^obagent-skills\/[^/]+\/SKILL\.md$/i;
+
+function listSkills(app, offset) {
+  const vault = app.vault;
+  const files = vault
+    .getMarkdownFiles()
+    .filter((f) => skillPathPattern.test(f.path) && pathAllowed(vault, f.path))
+    .sort((a, b) => a.path.localeCompare(b.path));
+  const skills = files.slice(offset, offset + 40).map((file) => {
+    const name = app.metadataCache?.getFileCache(file)?.frontmatter?.name;
+    return {
+      path: file.path,
+      name:
+        typeof name === "string" ? name.slice(0, 64) : file.path.split("/")[1],
+    };
+  });
+  return {
+    result: JSON.stringify({
+      skills,
+      next: offset + 40 < files.length ? offset + 40 : null,
+    }),
+  };
+}
+
+function updateSkill(vault, before, a) {
+  const keys = [
+    "tool",
+    "path",
+    "description",
+    "append",
+    "find",
+    "replace",
+    "instructions",
+  ];
+  check(
+    Object.keys(a).every((k) => keys.includes(k)),
+    "包含不支持的技能修改字段。",
+  );
+  const { description, append, find, replace, instructions } = a;
+  const methods =
+    Number(append !== undefined) +
+    Number(find !== undefined || replace !== undefined) +
+    Number(instructions !== undefined);
+  check(
+    methods <= 1 && (methods === 1 || description !== undefined),
+    "请提供触发条件或一种正文修改方式。",
+  );
+  let next = before;
+  if (description !== undefined) {
+    check(
+      typeof description === "string" &&
+        description.trim() &&
+        description.length <= 300,
+      "技能用途需为 1 至 300 字。",
+    );
+    next = edited(vault, next, {
+      tool: "set_property",
+      key: "description",
+      value: description.trim(),
+    });
+  }
+  if (methods) {
+    const eol = before.includes("\r\n") ? "\r\n" : "\n";
+    const normalize = (s) =>
+      typeof s === "string" ? s.replace(/\r?\n/g, eol) : s;
+    if (append !== undefined)
+      next = edited(vault, next, {
+        tool: "append_note",
+        content: normalize(append),
+      });
+    else if (instructions !== undefined)
+      next = edited(vault, next, {
+        tool: "edit_note",
+        content: normalize(instructions),
+      });
+    else
+      next = edited(vault, next, {
+        tool: "replace_text",
+        find: normalize(find),
+        replace: normalize(replace),
+      });
+  }
+  const body = split(next).body.trim();
+  check(
+    body &&
+      body.length <= 12000 &&
+      !/^---[ \t]*(?:\r?\n|$)/.test(body) &&
+      new TextEncoder().encode(next).length <= 65536,
+    "技能正文需为 1 至 12000 字符，不能含第二个属性区，文件不得超过 64 KB。",
+  );
+  return next;
+}
+
+// Include the complete changed range, even if both the header and the last rule changed.
+function skillPreview(before, after) {
+  const old = before.split(/\r?\n/),
+    next = after.split(/\r?\n/);
+  let start = 0,
+    tail = 0;
+  const limit = Math.min(old.length, next.length);
+  while (start < limit && old[start] === next[start]) start++;
+  while (
+    tail < limit - start &&
+    old[old.length - tail - 1] === next[next.length - tail - 1]
+  )
+    tail++;
+  const excerpt = (lines) =>
+    lines.slice(start, lines.length - tail).join("\n") || "（空）";
+  return (
+    "从第 " +
+    (start + 1) +
+    " 行起，保存后需重新确认自动匹配。\n原文片段\n" +
+    excerpt(old) +
+    "\n新稿片段\n" +
+    excerpt(next)
+  );
+}
+
 async function noteTool(app, a, currentFile) {
   if (!a || !supported.has(a.tool)) return null;
   const { vault } = app;
   if (a.tool === "create_skill") return createSkill(app, a);
   const offset = a.offset ?? 0;
   check(Number.isSafeInteger(offset) && offset >= 0, "分页位置不正确。");
+  if (a.tool === "list_skills") return listSkills(app, offset);
+  const skillEdit = a.tool === "update_skill";
+  if (skillEdit)
+    check(
+      typeof a.path === "string" && skillPathPattern.test(a.path),
+      "请指定库内自定义 Skill 的 SKILL.md 路径。",
+    );
   if (["list_notes", "search_notes"].includes(a.tool))
     return list(vault, a, offset);
   if (["create_note", "create_folder"].includes(a.tool)) {
@@ -565,13 +698,17 @@ async function noteTool(app, a, currentFile) {
       },
     };
   }
-  const after = edited(vault, before, a);
+  const after = skillEdit
+    ? updateSkill(vault, before, a)
+    : edited(vault, before, a);
   check(after.length <= 500000, "生成的内容太长，已停止写入。");
   if (before === after) return { result: "原文已符合要求，无需修改。" };
   const append = ["append_note", "add_link"].includes(a.tool);
   return {
-    title: (append ? "追加内容 " : "修改笔记 ") + path,
-    preview: preview(before, after),
+    skillPath: skillEdit ? path : undefined,
+    title:
+      (skillEdit ? "修改 Skill · " : append ? "追加内容 " : "修改笔记 ") + path,
+    preview: skillEdit ? skillPreview(before, after) : preview(before, after),
     risk: append ? "append" : a.tool === "replace_text" ? "write" : "sensitive",
     async apply() {
       await write(app, file, path, before, after);

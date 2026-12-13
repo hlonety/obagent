@@ -212,7 +212,7 @@ test("create, link, rename, and trash only unchanged creations", async () => {
   assert.deepEqual([...files.keys()], ["当前.md"]);
 });
 
-test("metadata preserves body, merges tags and blocks dangerous keys", async () => {
+function notesWithYaml() {
   const { readFileSync } = require("node:fs");
   const module = { exports: {} };
   const parseYaml = (yaml) =>
@@ -227,10 +227,34 @@ test("metadata preserves body, merges tags and blocks dangerous keys", async () 
     );
   require("node:vm").runInNewContext(
     readFileSync(require.resolve("../src/notes"), "utf8"),
-    { require: () => ({ parseYaml }), module },
+    { require: () => ({ parseYaml }), module, TextEncoder },
   );
+  return module.exports;
+}
+test("Skill 触发条件与新增规则合并审批，保留旧正文和其他属性", async () => {
+  const { app, add } = fixture();
+  const path = "obagent-skills/模板/SKILL.md";
+  const before =
+    '---\nname: "sample"\ndescription: "旧条件"\ndisable-model-invocation: true\n---\n原步骤';
+  const file = add(path, before);
+  const change = await notesWithYaml().noteTool(app, {
+    tool: "update_skill",
+    path,
+    description: "新条件",
+    append: "新增步骤",
+  });
+  assert.equal(file.text, before);
+  assert.match(change.preview, /旧条件/);
+  assert.match(change.preview, /新增步骤/);
+  const saved = await change.apply();
+  assert.equal(file.text, before.replace("旧条件", "新条件") + "\n新增步骤");
+  await saved.undo();
+  assert.equal(file.text, before);
+});
+test("metadata preserves body, merges tags and blocks dangerous keys", async () => {
+  const notes = notesWithYaml();
   const { app, current } = fixture();
-  const edit = (a) => module.exports.noteTool(app, a, current);
+  const edit = (a) => notes.noteTool(app, a, current);
   await (
     await edit({ tool: "set_property", key: "复习", value: true })
   ).apply();
@@ -303,4 +327,69 @@ test("生成技能需预览，拒绝覆盖并能撤销新建的父目录", async
   await assert.rejects(
     tool("create_skill", { ...args, instructions: "<script>x</script>" }),
   );
+});
+
+test("修改 Skill 需先按顺序读完，必须批准并可撤销，读取后变更会阻止写入", async () => {
+  const { createRunner } = require("../src/agent");
+  const { app, add } = fixture();
+  const path = "obagent-skills/测试/SKILL.md";
+  const text = "规则" + "字".repeat(8050);
+  const f = add(path, text);
+  const approvals = [],
+    stack = [];
+  const runner = createRunner({
+    app,
+    current: f,
+    signal: new AbortController().signal,
+    mode: "full",
+    confirm: async (c) => approvals.push(c),
+    report: () => {},
+    undoStack: stack,
+  });
+  const edit = { tool: "update_skill", path, append: "补充规则" };
+  await assert.rejects(runner.step(edit), /读取/);
+  await runner.step({ tool: "read_note", path });
+  await assert.rejects(runner.step(edit), /分页/);
+  await runner.step({ tool: "read_note", path, offset: 8000 });
+  f.text += "变化";
+  await assert.rejects(runner.step(edit), /变化/);
+  f.text = text;
+  await runner.step(edit);
+  assert.equal(approvals.length, 2);
+  assert.equal(approvals.at(-1).risk, "sensitive");
+  assert.match(approvals.at(-1).preview, /补充规则/);
+  assert.equal(runner.savedSkillPath, path);
+  assert.equal(f.text, text + "\n补充规则");
+  await stack.pop().undo();
+  assert.equal(f.text, text);
+});
+test("按 YAML 名称查找技能，只返回名称与路径", async () => {
+  const { app, add, tool } = fixture();
+  const path = "obagent-skills/学习卡片/SKILL.md";
+  add(path, "私密正文");
+  add("obagent-skills/学习卡片/references/SKILL.md", "另一个");
+  app.metadataCache = {
+    getFileCache: () => ({ frontmatter: { name: "study-cards" } }),
+  };
+  assert.deepEqual(JSON.parse((await tool("list_skills")).result), {
+    skills: [{ path, name: "study-cards" }],
+    next: null,
+  });
+});
+test("精确替换保留属性和其他段落，拒绝越界、重复匹配和超长内容", async () => {
+  const { tool, add } = fixture();
+  const path = "obagent-skills/review/SKILL.md";
+  const f = add(path, "---\r\nname: review\r\n---\r\n前文\r\nA\r\nA\r\n结尾");
+  const edit = (args) => tool("update_skill", { path, ...args });
+  for (const args of [
+    { path: "当前.md", append: "a" },
+    { find: "A", replace: "B" },
+    { instructions: "a".repeat(12001) },
+    { append: "<script>evil</script>" },
+    { append: "x", instructions: "y" },
+    { append: "x", disable: true },
+  ])
+    await assert.rejects(edit(args));
+  await (await edit({ find: "A\nA", replace: "A\nB" })).apply();
+  assert.equal(f.text, "---\r\nname: review\r\n---\r\n前文\r\nA\r\nB\r\n结尾");
 });

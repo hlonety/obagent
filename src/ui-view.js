@@ -355,6 +355,7 @@ class Assistant extends ItemView {
   welcome(clearSaved = true) {
     if (this.controller) return;
     this.selectSkill(null);
+    this.lastSkillPath = null;
     this.messages = [];
     this.entries = [];
     if (clearSaved) clearSession(this.app);
@@ -554,6 +555,22 @@ class Assistant extends ItemView {
       "vm-reply-action",
     );
     setButtonVisual(copy, "copy", "复制");
+    if (options.skillPath) {
+      const open = button(
+        tools,
+        "查看技能",
+        () => {
+          if (this.plugin.busy) return;
+          if (!this.app.vault.getAbstractFileByPath(options.skillPath))
+            return fail("技能文件已移动或撤销。");
+          new SkillPicker(this.app, { path: options.skillPath }, (skill) =>
+            this.selectSkill(skill),
+          ).open();
+        },
+        "vm-reply-action vm-saved-skill",
+      );
+      setButtonVisual(open, "book-open", "查看技能");
+    }
     if (page && pages[page]) {
       const openPage = button(
         tools,
@@ -776,13 +793,21 @@ class Assistant extends ItemView {
           config.url,
           config.model,
         ]);
-        if (destination !== this.destination) this.messages = [];
+        if (destination !== this.destination) {
+          this.messages = [];
+          this.lastSkillPath = null;
+        }
         this.destination = destination;
         const answer = await runAgent({
           input: text,
           skill,
           current,
           history: this.messages,
+          lastSkillPath:
+            this.lastSkillPath &&
+            this.app.vault.getAbstractFileByPath(this.lastSkillPath)
+              ? this.lastSkillPath
+              : undefined,
           signal,
           runner,
           request: async (messages, s) => {
@@ -823,6 +848,7 @@ class Assistant extends ItemView {
         const block = await stream.finish(answer.text);
         this.reply(answer.text, answer.page, block, {
           sourcePath: current?.path || "",
+          skillPath: runner.savedSkillPath,
         });
       }
     } catch (e) {
@@ -830,6 +856,8 @@ class Assistant extends ItemView {
       outcome = signal.aborted || e.declined ? "已停止" : "未完成";
       if (outcome === "未完成") failureMessage = e.message;
     } finally {
+      if (runner.savedSkillPath || (!local && outcome === "已完成"))
+        this.lastSkillPath = runner.savedSkillPath;
       turn.finish(outcome, runner.count);
       if (outcome === "未完成") {
         this.errorCard(failureMessage, {
