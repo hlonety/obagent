@@ -2,14 +2,14 @@
 
 给刚开始使用 Obsidian 的人。描述想要的结果，助手会检查笔记库，分步调用工具，在改动前说明影响。支持桌面和手机，无需安装 Copilot、另开电脑或自建中转服务。
 
-**0.3.1 预览版** · Obsidian 1.11.4 及以上 · [下载与版本记录](https://github.com/hlonety/obagent/releases/tag/0.3.1)
+**0.3.2 预览版** · Obsidian 1.11.4 及以上 · [下载与版本记录](https://github.com/hlonety/obagent/releases/tag/0.3.2)
 
 [查看更名前的手机界面截图](docs/mobile.png)
 
 ## 安装
 
 1. 在 Obsidian 的「设置 → 第三方插件 → 浏览」中搜索并安装 **BRAT**，启用它。
-2. 在 BRAT 的设置中选择 **Add beta plugin**，粘贴 `https://github.com/hlonety/obagent`，选择 **Latest version** 或明确选择 **0.3.1**。这是公开仓库，通常可留空 GitHub 令牌。
+2. 在 BRAT 的设置中选择 **Add beta plugin**，粘贴 `https://github.com/hlonety/obagent`，选择 **Latest version** 或明确选择 **0.3.2**。这是公开仓库，通常可留空 GitHub 令牌。
 3. 在第三方插件列表启用 **obagent**。打开命令面板，搜索「打开 obagent」，或点侧边栏的星光图标。
 
 在聊天页左上角的 **obagent** 名称下方，或「设置 → obagent」顶部，可以查看当前加载的插件版本号。

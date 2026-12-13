@@ -73,6 +73,17 @@ function resources(vault, skill) {
     .slice(0, 30);
 }
 
+function skillChanged(entry, skill, hash) {
+  if (!entry || !skill) return false;
+  return Boolean(
+    skill.manualOnly ||
+      skill.name !== entry.name ||
+      skill.description !== entry.description ||
+      skill.mtime !== entry.mtime ||
+      (hash && entry.hash && hash !== entry.hash),
+  );
+}
+
 // A session belongs to one user turn. Only descriptors cross the wire before activation.
 function skillSession(app, selection, parseYaml, report, confirmSkill) {
   const vault = app.vault;
@@ -124,13 +135,7 @@ function skillSession(app, selection, parseYaml, report, confirmSkill) {
       throw Error("该 Skill 已移除或停用。");
     const skill = await readSkill(vault, file, parseYaml);
     const hash = await fingerprint(skill);
-    if (
-      skill.manualOnly ||
-      skill.name !== choice.name ||
-      skill.description !== choice.description ||
-      skill.mtime !== choice.mtime ||
-      (hash && choice.hash && hash !== choice.hash)
-    )
+    if (skillChanged(choice, skill, hash))
       throw Error("Skill 已变更，请预览后重新开启。");
     if (!hash || !choice.hash) {
       if (!confirmSkill) throw Error("无法验证 Skill，请手动选择。");
@@ -177,4 +182,12 @@ function skillSession(app, selection, parseYaml, report, confirmSkill) {
   }
   return { catalog, load, read, start };
 }
-module.exports = { automatic, autoKey, trusted, enableSkill, skillSession };
+module.exports = {
+  automatic,
+  autoKey,
+  trusted,
+  fingerprint,
+  skillChanged,
+  enableSkill,
+  skillSession,
+};

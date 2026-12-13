@@ -3,6 +3,11 @@
 const SESSION_KEY = "vaultmind.session.v1";
 const MAX_ENTRIES = 24;
 const MAX_BYTES = 32000;
+const SKILL_PATH_RE = /^obagent-skills\/[^/]+\/SKILL\.md$/i;
+
+function validSkillPath(path) {
+  return typeof path === "string" && SKILL_PATH_RE.test(path) ? path : null;
+}
 
 function validMessages(list) {
   if (!Array.isArray(list)) return [];
@@ -35,6 +40,9 @@ function validEntries(list) {
       ...(e.role === "reply" && typeof e.page === "string" && e.page
         ? { page: e.page }
         : {}),
+      ...(e.role === "reply" && validSkillPath(e.skillPath)
+        ? { skillPath: e.skillPath }
+        : {}),
     }));
 }
 
@@ -48,6 +56,7 @@ function loadSession(app) {
       destination: typeof raw.destination === "string" ? raw.destination : "",
       messages: validMessages(raw.messages),
       entries,
+      lastSkillPath: validSkillPath(raw.lastSkillPath),
     };
   } catch {
     return null;
@@ -56,11 +65,13 @@ function loadSession(app) {
 
 function saveSession(app, session) {
   if (!app?.saveLocalStorage) return;
+  const lastSkillPath = validSkillPath(session?.lastSkillPath);
   const payload = {
     destination:
       typeof session?.destination === "string" ? session.destination : "",
     messages: validMessages(session?.messages),
     entries: validEntries(session?.entries),
+    ...(lastSkillPath ? { lastSkillPath } : {}),
   };
   if (!payload.entries.length) {
     app.saveLocalStorage(SESSION_KEY, null);

@@ -998,7 +998,8 @@
 }
 
 .vm-shell .vm-row button.vm-btn-secondary,
-.vm-connect .vm-row button.vm-btn-secondary {
+.vm-connect .vm-row button.vm-btn-secondary,
+.vm-settings .vm-row button.vm-btn-secondary {
   width: auto;
   height: auto;
   min-height: 32px;
@@ -1013,7 +1014,8 @@
 }
 
 .vm-shell .vm-row button.vm-btn-secondary:hover:not(:disabled),
-.vm-connect .vm-row button.vm-btn-secondary:hover:not(:disabled) {
+.vm-connect .vm-row button.vm-btn-secondary:hover:not(:disabled),
+.vm-settings .vm-row button.vm-btn-secondary:hover:not(:disabled) {
   background: var(--background-modifier-hover);
 }
 
@@ -1716,6 +1718,14 @@ body:not(.is-mobile) .vm-shell .vm-foot {
   font-size: 16px;
 }
 
+.is-mobile .vm-connect .vm-picker select {
+  font-size: 16px;
+}
+
+.is-mobile .vm-shell button.vm-skill-button {
+  width: auto;
+}
+
 @media (max-width: 420px) {
   .vm-shell .vm-kbd-hint,
   .vm-shell .vm-controls .vm-hint {
@@ -1873,36 +1883,79 @@ body:not(.is-mobile) .vm-shell .vm-foot {
 .vm-shell .vm-target { min-width: 0; }
 .vm-shell button.vm-skill-button {
   flex: none;
+  width: auto;
   max-width: 44%;
+  min-height: 24px;
+  height: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   display: block;
-  height: 28px;
-  padding: 0 8px;
-  font-size: 12px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+  box-shadow: none;
+  cursor: pointer;
+}
+.vm-shell button.vm-skill-button:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 .vm-shell button.vm-skill-button.is-active {
   background: var(--vm-tint);
+  border-color: var(--vm-border-accent);
   color: var(--vm-accent-strong);
+  font-weight: 500;
 }
-select.vm-skill-select { width: 100%; }
+.vm-shell button.vm-skill-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.vm-connect .vm-skill-desc {
+  margin: 10px 0 0;
+  overflow-wrap: anywhere;
+}
 .vm-skill-preview {
   margin: 12px 0;
   padding: 12px;
   background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
   border-radius: 8px;
   max-height: 35vh;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: var(--font-ui-small);
+  line-height: 1.55;
+  color: var(--text-normal);
 }
-.vm-skill-preview ~ .vm-row {
-  display: flex;
+.vm-connect .vm-skill-trust-row {
+  margin: 8px 0;
+  flex-wrap: wrap;
   gap: 8px;
-  justify-content: flex-end;
 }
-.vm-connect button.vm-skill-trust[hidden] { display: none; }
-.vm-connect .vm-skill-select ~ .vm-row { flex-wrap: wrap; }
-.vm-connect .vm-skill-select ~ .vm-sub { overflow-wrap: anywhere; }
+.vm-connect .vm-skill-trust-row[hidden],
+.vm-connect button.vm-skill-trust[hidden] {
+  display: none;
+}
+.vm-settings .vm-skill-toggle {
+  margin: 10px 0 6px;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.vm-settings .vm-skill-toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--vm-accent);
+}
+.vm-settings .vm-skill-summary {
+  margin: 8px 0 10px;
+}
+.vm-settings .vm-settings-actions {
+  margin-top: 10px;
+}

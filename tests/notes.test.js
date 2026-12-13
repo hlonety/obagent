@@ -227,15 +227,28 @@ function notesWithYaml() {
     );
   require("node:vm").runInNewContext(
     readFileSync(require.resolve("../src/notes"), "utf8"),
-    { require: () => ({ parseYaml }), module, TextEncoder },
+    {
+      require: (id) =>
+        id === "obsidian"
+          ? { parseYaml }
+          : require(require.resolve("../src/" + id.slice(2))),
+      module,
+      TextEncoder,
+    },
   );
   return module.exports;
 }
-test("Skill 触发条件与新增规则合并审批，保留旧正文和其他属性", async () => {
+test("Skill 触发条件与新增规则合并审批，保留旧正文和其他属性且不重复展示中间正文", async () => {
   const { app, add } = fixture();
   const path = "obagent-skills/模板/SKILL.md";
+  const middle = Array.from(
+    { length: 12 },
+    (_, i) => "中间固定规则" + (i + 1),
+  ).join("\n");
   const before =
-    '---\nname: "sample"\ndescription: "旧条件"\ndisable-model-invocation: true\n---\n原步骤';
+    '---\nname: "sample"\ndescription: "旧条件"\ndisable-model-invocation: true\n---\n' +
+    middle +
+    "\n原步骤";
   const file = add(path, before);
   const change = await notesWithYaml().noteTool(app, {
     tool: "update_skill",
@@ -244,8 +257,12 @@ test("Skill 触发条件与新增规则合并审批，保留旧正文和其他�
     append: "新增步骤",
   });
   assert.equal(file.text, before);
+  assert.match(change.preview, /属性区/);
   assert.match(change.preview, /旧条件/);
+  assert.match(change.preview, /新条件/);
+  assert.match(change.preview, /正文/);
   assert.match(change.preview, /新增步骤/);
+  assert.doesNotMatch(change.preview, /中间固定规则/);
   const saved = await change.apply();
   assert.equal(file.text, before.replace("旧条件", "新条件") + "\n新增步骤");
   await saved.undo();
@@ -392,4 +409,52 @@ test("精确替换保留属性和其他段落，拒绝越界、重复匹配和�
     await assert.rejects(edit(args));
   await (await edit({ find: "A\nA", replace: "A\nB" })).apply();
   assert.equal(f.text, "---\r\nname: review\r\n---\r\n前文\r\nA\r\nB\r\n结尾");
+});
+test("创建技能拦截内置和已有 YAML 重名，普通笔记工具不能直接修改 SKILL.md", async () => {
+  const { app, add, tool } = fixture();
+  await assert.rejects(
+    tool("create_skill", {
+      name: "笔记摘要",
+      description: "测试重名",
+      instructions: "步骤一",
+    }),
+    /内置/,
+  );
+  const skillPath = "obagent-skills/alias/SKILL.md";
+  add(skillPath, "---\nname: study-cards\n---\n原有规则");
+  app.metadataCache = {
+    getFileCache: (f) =>
+      f.path === skillPath ? { frontmatter: { name: "study-cards" } } : null,
+  };
+  await assert.rejects(
+    tool("create_skill", {
+      name: "study-cards",
+      description: "尝试重名",
+      instructions: "步骤一",
+    }),
+    /已有同名/,
+  );
+  await assert.rejects(
+    tool("create_note", {
+      path: "obagent-skills/another/SKILL.md",
+      content: "内容",
+    }),
+    /create_skill/,
+  );
+  for (const act of [
+    { tool: "edit_note", path: skillPath, content: "新内容" },
+    { tool: "replace_text", path: skillPath, find: "原有规则", replace: "改动" },
+    { tool: "append_note", path: skillPath, content: "追加" },
+  ])
+    await assert.rejects(tool(act.tool, act), /update_skill/);
+  await assert.rejects(
+    tool("move_note", { path: skillPath, to: "普通笔记.md" }),
+    /update_skill/,
+  );
+  await assert.rejects(
+    tool("move_note", { path: "当前.md", to: "obagent-skills/moved/SKILL.md" }),
+    /create_skill/,
+  );
+  const readRes = await tool("read_note", { path: skillPath });
+  assert.match(JSON.parse(readRes.result).text, /原有规则/);
 });

@@ -68,6 +68,8 @@ function showVersion(parent, plugin) {
 function reviewMeta(change) {
   if (change.title === "撤销上一步")
     return { badge: "撤销确认", icon: "rotate-ccw", tone: "neutral" };
+  if (change.risk === "skill")
+    return { badge: "技能确认", icon: "sparkles", tone: "sensitive" };
   if (change.risk === "sensitive")
     return { badge: "敏感变更", icon: "shield-alert", tone: "sensitive" };
   if (change.risk === "write" || change.risk === "append")

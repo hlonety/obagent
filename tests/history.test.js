@@ -28,14 +28,36 @@ test("session persistence saves, trims over 32KB, rejects malformed data, and cl
   saveSession(app, {
     destination: '["id","https://example.invalid/v1","gpt"]',
     messages: [{ role: "user", content: "你好" }],
+    lastSkillPath: "obagent-skills/reading/SKILL.md",
     entries: [
       { role: "user", text: "你好" },
-      { role: "reply", text: "你好，有什么可以帮你？", page: "editor" },
+      {
+        role: "reply",
+        text: "你好，有什么可以帮你？",
+        page: "editor",
+        skillPath: "obagent-skills/reading/SKILL.md",
+      },
+      {
+        role: "reply",
+        text: "普通回复",
+        skillPath: "私人/SKILL.md",
+      },
     ],
   });
   const loaded = loadSession(app);
-  assert.equal(loaded.entries.length, 2);
+  assert.equal(loaded.entries.length, 3);
   assert.equal(loaded.entries[1].page, "editor");
+  assert.equal(loaded.entries[1].skillPath, "obagent-skills/reading/SKILL.md");
+  assert.equal(loaded.entries[2].skillPath, undefined);
+  assert.equal(loaded.lastSkillPath, "obagent-skills/reading/SKILL.md");
+
+  saveSession(app, {
+    destination: "dest",
+    messages: [],
+    lastSkillPath: "私人/SKILL.md",
+    entries: [{ role: "user", text: "测试" }],
+  });
+  assert.equal(loadSession(app).lastSkillPath, null);
 
   const hugeEntries = Array.from({ length: 12 }, (_, i) => ({
     role: i % 2 === 0 ? "user" : "reply",

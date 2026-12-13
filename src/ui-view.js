@@ -116,6 +116,7 @@ class Assistant extends ItemView {
       destination: this.destination || this.currentDestination(),
       messages: this.messages,
       entries: this.entries,
+      lastSkillPath: this.lastSkillPath || null,
     });
   }
   syncActiveFile() {
@@ -324,16 +325,20 @@ class Assistant extends ItemView {
     this.entries = saved.entries;
     const currentDest = this.currentDestination();
     this.destination = currentDest;
-    this.messages =
-      saved.destination && saved.destination === currentDest
-        ? saved.messages
-        : [];
+    const sameDest = Boolean(
+      saved.destination && saved.destination === currentDest,
+    );
+    this.messages = sameDest ? saved.messages : [];
+    this.lastSkillPath = sameDest ? saved.lastSkillPath || null : null;
     el(this.log, "div", "vm-session-banner", "已恢复上次对话");
     for (const item of saved.entries) {
       if (item.role === "user") {
         this.line(item.text, "vm-user");
       } else {
-        this.reply(item.text, item.page || null, null, { skipSave: true });
+        this.reply(item.text, item.page || null, null, {
+          skipSave: true,
+          skillPath: item.skillPath || undefined,
+        });
       }
     }
     this.refresh();
@@ -593,6 +598,7 @@ class Assistant extends ItemView {
         role: "reply",
         text: message,
         ...(page ? { page } : {}),
+        ...(options.skillPath ? { skillPath: options.skillPath } : {}),
       });
       this.persistSession();
     }
@@ -856,8 +862,10 @@ class Assistant extends ItemView {
       outcome = signal.aborted || e.declined ? "已停止" : "未完成";
       if (outcome === "未完成") failureMessage = e.message;
     } finally {
-      if (runner.savedSkillPath || (!local && outcome === "已完成"))
+      if (runner.savedSkillPath) {
         this.lastSkillPath = runner.savedSkillPath;
+        this.persistSession();
+      }
       turn.finish(outcome, runner.count);
       if (outcome === "未完成") {
         this.errorCard(failureMessage, {

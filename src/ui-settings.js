@@ -2,8 +2,8 @@
 const { Notice, PluginSettingTab, setIcon } = require("obsidian");
 const { listBackups, clearBackups } = require("./notes");
 const { el, button, showVersion } = require("./ui-dom");
-const { automatic, autoKey } = require("./skill-runtime");
-const { createExample } = require("./skills");
+const { automatic, autoKey, trusted } = require("./skill-runtime");
+const { builtins, files, createExample } = require("./skills");
 const { providerList } = require("./ui-connect");
 
 class Settings extends PluginSettingTab {
@@ -26,7 +26,7 @@ class Settings extends PluginSettingTab {
       "vm-sub",
       "在库中添加 obagent-skills/技能名/SKILL.md，或创建示例后编辑。点聊天输入框上方的 Skill 即可预览和选用。",
     );
-    const label = el(skills, "label", "vm-row");
+    const label = el(skills, "label", "vm-row vm-skill-toggle");
     const toggle = el(label, "input");
     toggle.type = "checkbox";
     toggle.checked = automatic(this.app);
@@ -35,23 +35,55 @@ class Settings extends PluginSettingTab {
       this.app.saveLocalStorage(autoKey, toggle.checked);
       this.plugin.refresh();
     };
+    const customFiles = files(this.app.vault);
+    const fileMap = new Map(customFiles.map((f) => [f.path, f]));
+    const trustedEntries = trusted(this.app).filter((e) => fileMap.has(e.path));
+    const enabledNames = [];
+    let staleCount = 0;
+    for (const entry of trustedEntries) {
+      const f = fileMap.get(entry.path);
+      if (f.stat?.mtime === entry.mtime) enabledNames.push(entry.name);
+      else staleCount++;
+    }
+    const summaryParts = [
+      "内置 " + builtins.length + " 个",
+      "库内自定义 " + customFiles.length + " 个",
+      "已开启自动匹配 " + enabledNames.length + " 个",
+    ];
+    if (staleCount) summaryParts.push(staleCount + " 个已变更待确认");
+    let summaryText = summaryParts.join(" · ");
+    if (enabledNames.length) {
+      summaryText +=
+        "（" +
+        enabledNames.slice(0, 6).join("、") +
+        (enabledNames.length > 6 ? " 等" : "") +
+        "）";
+    }
+    el(skills, "p", "vm-sub vm-skill-summary", summaryText);
     el(
       skills,
       "p",
       "vm-sub",
       "模型会收到内置和已开启技能的名称与用途，按需加载正文。库内技能需先在聊天页预览并允许自动匹配。关闭后仍可手动选择。",
     );
-    const example = button(skills, "创建学习卡片示例", async () => {
-      example.disabled = true;
-      try {
-        const file = await createExample(this.app.vault);
-        new Notice("已创建 " + file.path);
-      } catch (e) {
-        new Notice(e.message);
-      } finally {
-        example.disabled = false;
-      }
-    });
+    const skillActions = el(skills, "div", "vm-row vm-settings-actions");
+    const example = button(
+      skillActions,
+      "创建学习卡片示例",
+      async () => {
+        example.disabled = true;
+        try {
+          const file = await createExample(this.app.vault);
+          new Notice("已创建 " + file.path);
+          this.display();
+        } catch (e) {
+          new Notice(e.message);
+        } finally {
+          example.disabled = false;
+        }
+      },
+      "vm-btn-secondary",
+    );
 
     const notes = el(root, "div", "vm-settings-notes");
     const backupNote = el(notes, "div", "vm-settings-note");

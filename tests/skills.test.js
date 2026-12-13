@@ -71,7 +71,14 @@ test("技能只在当前用户请求里提供，保持系统协议和历史隔�
   assert.deepEqual(history, []);
 });
 
-const { skillSession, enableSkill, autoKey } = require("../src/skill-runtime");
+const {
+  skillSession,
+  enableSkill,
+  autoKey,
+  trusted,
+  fingerprint,
+  skillChanged,
+} = require("../src/skill-runtime");
 const { createRunner } = require("../src/agent");
 
 function context() {
@@ -232,4 +239,50 @@ test("多步调用只先发目录，加载两个技能及参考资料后完成",
   assert.equal(approvals[0].risk, "read");
   assert.equal(log.length, 3);
   assert.equal(runner.count, 0);
+});
+test("同修改时间但内容指纹或用途改变时 skillChanged 返回 true，重新开启后恢复", async () => {
+  const { app, read, skillFile } = context();
+  const skill = await read();
+  await enableSkill(app, skill, true);
+  let entry = trusted(app).find((e) => e.path === skill.path);
+  assert.equal(skillChanged(entry, skill, await fingerprint(skill)), false);
+
+  // Simulate modification within the same filesystem mtime tick.
+  skillFile.text = "---\nname: custom\ndescription: 按照规范审阅\n---\n新规则";
+  const updated = await read();
+  const nextHash = await fingerprint(updated);
+  assert.equal(updated.mtime, entry.mtime);
+  assert.equal(skillChanged(entry, updated, nextHash), true);
+  assert.equal(
+    skillChanged(entry, { ...skill, description: "变更了描述" }, null),
+    true,
+  );
+
+  await enableSkill(app, updated, true);
+  entry = trusted(app).find((e) => e.path === skill.path);
+  assert.equal(skillChanged(entry, updated, nextHash), false);
+});
+test("ui-dom reviewMeta 将 risk=skill 识别为技能确认徽章", () => {
+  const { readFileSync } = require("node:fs");
+  const mod = { exports: {} };
+  require("node:vm").runInNewContext(
+    readFileSync(require.resolve("../src/ui-dom"), "utf8"),
+    {
+      require: (id) =>
+        id === "obsidian"
+          ? { Notice: class {}, requestUrl: () => {}, setIcon: () => {} }
+          : require(require.resolve("../src/" + id.slice(2))),
+      module: mod,
+      window: {},
+      URL,
+    },
+  );
+  assert.deepEqual(
+    { ...mod.exports.reviewMeta({ risk: "skill", title: "确认使用 Skill" }) },
+    {
+      badge: "技能确认",
+      icon: "sparkles",
+      tone: "sensitive",
+    },
+  );
 });
