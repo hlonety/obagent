@@ -1716,7 +1716,7 @@
 
 /* 桌面端与移动端细节微调 */
 body:not(.is-mobile) .vm-shell .vm-foot {
-  padding-bottom: 18px;
+  padding-bottom: calc(14px + var(--vm-status-clearance, 0px));
 }
 
 .is-mobile .vm-shell .vm-foot {

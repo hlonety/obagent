@@ -15,7 +15,7 @@ const {
 } = require("./model");
 const { createRunner, runAgent, pages } = require("./agent");
 const { messageReader, replyStream } = require("./reply");
-const { followKeyboard } = require("./keyboard");
+const { followKeyboard, avoidStatusBar } = require("./keyboard");
 const { profile, effort, labels } = require("./reasoning");
 const {
   loadSession,
@@ -614,12 +614,22 @@ class Assistant extends ItemView {
     );
     this.syncActiveFile();
     this.restoreSession();
-    if (root.ownerDocument.body.classList.contains("is-mobile"))
+    if (root.ownerDocument.body.classList.contains("is-mobile")) {
       this.stopKeyboard = followKeyboard(root, this.log);
+    } else {
+      this.statusAvoid = avoidStatusBar(root, this.log);
+      this.registerEvent(
+        this.app.workspace.on("layout-change", () =>
+          this.statusAvoid?.refresh?.(),
+        ),
+      );
+    }
   }
   onClose() {
     this.suggest?.destroy();
     this.stopKeyboard?.();
+    this.statusAvoid?.stop?.();
+    this.statusAvoid = null;
     this.controller?.abort();
     this.contentEl.replaceChildren();
     return Promise.resolve();
